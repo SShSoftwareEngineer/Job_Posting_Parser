@@ -45,7 +45,6 @@ def test_position_of_the_old_layout() -> None:
     assert data[Attr.POSITION.attr_id] == 'Python Developer'
 
 
-@pytest.mark.xfail(strict=True, reason='Stage 3: the page layout of 2026 has no span in the title')
 def test_position(page: dict) -> None:
     """
     The position of the current page layout
@@ -54,7 +53,6 @@ def test_position(page: dict) -> None:
     assert page[Attr.POSITION.attr_id] == 'Senior Python Developer'
 
 
-@pytest.mark.xfail(strict=True, reason='Stage 3: the title is glued to the company name')
 def test_company(page: dict) -> None:
     """
     The company name without the position
@@ -63,10 +61,24 @@ def test_company(page: dict) -> None:
     assert page[Attr.COMPANY.attr_id] == 'DOIT Software'
 
 
-@pytest.mark.xfail(strict=True, reason='Stage 3: HTML entities stay in the description')
 def test_description(page: dict) -> None:
     """
     The description is plain text
     Описание - обычный текст
     """
     assert page[Attr.JOB_DESC.attr_id] == 'Build & support services.\nPython\nSQL'
+
+
+@pytest.mark.parametrize('heading', [
+    '<h1 class="mb-0">Odoo Developer</h1>',
+    '<h1 class="fs-2">Odoo Developer<span class="badge">Offline</span></h1>',
+    '<h1><span>Odoo Developer <span class="text-success">$100</span></span></h1>',
+])
+def test_title_without_company_block(heading: str) -> None:
+    """
+    Badges and the salary are not the position; the company is taken from the title of the window
+    Пометки и зарплата - не позиция; компания берется из заголовка окна
+    """
+    html = f'<html><head><title>Odoo Developer в Graz.tech – Djinni</title></head><body>{heading}</body></html>'
+    data = WebVacancyParser().parse(html=html)
+    assert (data[Attr.POSITION.attr_id], data[Attr.COMPANY.attr_id]) == ('Odoo Developer', 'Graz.tech')

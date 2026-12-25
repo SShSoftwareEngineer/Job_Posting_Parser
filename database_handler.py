@@ -5,7 +5,7 @@ Database models and the writing of records into SQLite through SQLAlchemy
 
 from datetime import datetime
 from typing import Any, Optional, Type, TypeVar, List
-from sqlalchemy import create_engine, Integer, ForeignKey, Text, String, event, Engine, Table, Column
+from sqlalchemy import create_engine, Integer, ForeignKey, Text, String, event, Engine, Connection, inspect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, Session
 from configs.config import GlobalConst, TableNames, MessageSources, MessageTypes, VacancyAttrs
 
@@ -20,15 +20,54 @@ class Base(DeclarativeBase):
 # TypeVar for model classes, bound to Base / TypeVar для классов моделей, связанных с Base
 ModelType = TypeVar('ModelType', bound=Base)
 
-# Table implementing a many-to-many relationship between the Vacancy and VacancyData tables
-# Таблица, реализующая отношение «многие-ко-многим» к таблицам «Vacancy» и «VacancyData»
-vacancy_vacancy_data_links = Table(
-    TableNames.VACANCY_DATA_VACANCIES_LINKS.value, Base.metadata,
-    Column('vacancy_id', String,
-           ForeignKey(f'{TableNames.VACANCIES.value}.id'), primary_key=True, index=True),
-    Column('vacancy_data_id', Integer,
-           ForeignKey(f'{TableNames.VACANCY_DATA.value}.id'), primary_key=True, index=True)
+# The vacancy list for the analysis in Excel: one row per vacancy, the values of an attribute in one cell
+# Список вакансий для анализа в Excel: одна строка на вакансию, значения атрибута в одной ячейке
+_VIEW_COLUMNS = (
+    ('position', VacancyAttrs.POSITION), ('location', VacancyAttrs.LOCATION), ('experience', VacancyAttrs.EXPERIENCE),
+    ('main_tech', VacancyAttrs.MAIN_TECH), ('tech_stack', VacancyAttrs.TECH_STACK), ('lingvo', VacancyAttrs.LINGVO),
+    ('salary_from', VacancyAttrs.SALARY_FROM), ('salary_to', VacancyAttrs.SALARY_TO),
+    ('job_desc_prev', VacancyAttrs.JOB_DESC_PREV), ('job_desc', VacancyAttrs.JOB_DESC),
+    ('company', VacancyAttrs.COMPANY), ('company_type', VacancyAttrs.COMPANY_TYPE), ('domain', VacancyAttrs.DOMAIN),
+    ('offices', VacancyAttrs.OFFICES), ('work_type', VacancyAttrs.EMPLOYMENT),
+    ('candidate_locations', VacancyAttrs.CANDIDATE_LOCATIONS), ('subscription', VacancyAttrs.SUBSCRIPTION),
+    ('notes', VacancyAttrs.NOTES),
 )
+VACANCY_FINAL_VIEW = 'vacancy_final'
+_VIEW_SELECT = ',\n'.join(
+    f"       GROUP_CONCAT(CASE WHEN vd.attr_name_id = {attr.attr_id} THEN vd.attr_value END, "
+    f"{'CHAR(10)' if attr == VacancyAttrs.POSITION else chr(39) + ' | ' + chr(39)}) AS {column}"
+    for column, attr in _VIEW_COLUMNS)
+VACANCY_FINAL_SQL = f'''CREATE VIEW {VACANCY_FINAL_VIEW} AS
+SELECT strftime('%d-%m-%Y %H:%M:%S', rm.date) AS date,
+{_VIEW_SELECT},
+       v.message_parsing_error, v.web_parsing_error
+FROM {TableNames.VACANCIES.value} v
+         LEFT JOIN {TableNames.RAW_MESSAGES.value} rm ON v.raw_message_id = rm.id
+         LEFT JOIN {TableNames.VACANCY_DATA_VACANCIES_LINKS.value} vdvl ON v.id = vdvl.vacancy_id
+         LEFT JOIN {TableNames.VACANCY_DATA.value} vd ON vdvl.vacancy_data_id = vd.id
+WHERE (rm.date >= '2020-01-01' OR rm.date IS NULL)
+GROUP BY v.id, rm.date'''
+
+
+class VacancyDataLink(Base):
+    """
+    A model class for the link of a vacancy with an attribute value, many-to-many
+    Класс-модель связи вакансии со значением атрибута, многие-ко-многим
+
+    Attributes:
+        vacancy_id: link to the vacancy
+        vacancy_data_id: link to the attribute value
+        source_id: where the value of this vacancy was found first
+    """
+
+    __tablename__ = TableNames.VACANCY_DATA_VACANCIES_LINKS.value  # Table name in the database / Имя таблицы
+    vacancy_id: Mapped[int] = mapped_column(Integer, ForeignKey(f'{TableNames.VACANCIES.value}.id'),
+                                            primary_key=True, index=True)
+    vacancy_data_id: Mapped[int] = mapped_column(Integer, ForeignKey(f'{TableNames.VACANCY_DATA.value}.id'),
+                                                 primary_key=True, index=True)
+    source_id: Mapped[int] = mapped_column(Integer, ForeignKey(f'{TableNames.MESSAGE_SOURCE.value}.id'))
+    vacancy: Mapped['Vacancy'] = relationship(back_populates='data_links')
+    data: Mapped['VacancyData'] = relationship(back_populates='links')
 
 
 class RawMessage(Base):
@@ -81,20 +120,17 @@ class VacancyData(Base):
     Attributes:
         id: database record ID
         attr_value: attribute value
-        attr_source_id: source ID of the attribute
         attr_name_id: link to the attribute name
     """
 
     __tablename__ = TableNames.VACANCY_DATA.value  # Table name in the database / Имя таблицы в базе данных
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
     attr_value: Mapped[str] = mapped_column(String, nullable=False)
-    # Relationships to 'MessageSource' table / Связи с таблицей 'MessageSource'
-    attr_source_id: Mapped[int] = mapped_column(Integer)
     # Relationships to 'VacancyAttribute' table / Связи с таблицей 'VacancyAttribute'
     attr_name_id: Mapped[int] = mapped_column(Integer, ForeignKey(f'{TableNames.VACANCY_ATTRS.value}.id'), index=True)
     attr_name: Mapped['VacancyAttribute'] = relationship(back_populates='vacancy_attr')
     # Relationships to 'Vacancy' table, many-to-many / Связи с таблицей 'Vacancy', многие-ко-многим
-    vacancy: Mapped[List['Vacancy']] = relationship(secondary=vacancy_vacancy_data_links, back_populates='vacancy_data')
+    links: Mapped[List['VacancyDataLink']] = relationship(back_populates='data')
 
 
 class Vacancy(Base):
@@ -108,6 +144,7 @@ class Vacancy(Base):
         message_parsing_error: service parameters used for parsing debugging
         web_parsing_error: service parameters used for parsing debugging
         raw_message_id: link to the original message
+        vacancy_web_id: link to the page on the site, several publications may share one page
     """
 
     __tablename__ = TableNames.VACANCIES.value  # Table name in the database / Имя таблицы в базе данных
@@ -122,10 +159,19 @@ class Vacancy(Base):
                                                 nullable=True)
     raw_message: Mapped['RawMessage'] = relationship(back_populates='vacancy')
     # Relationships to 'VacancyWeb' table / Связи с таблицей 'VacancyWeb'
-    vacancy_web: Mapped[List['VacancyWeb']] = relationship(back_populates='vacancy', cascade='all, delete-orphan')
+    vacancy_web_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey(f'{TableNames.VACANCY_WEB.value}.id'),
+                                                          index=True, nullable=True)
+    vacancy_web: Mapped[Optional['VacancyWeb']] = relationship(back_populates='vacancies')
     # Relationships to 'VacancyData' table, many-to-many / Связи с таблицей 'VacancyData', многие-ко-многим
-    vacancy_data: Mapped[List['VacancyData']] = relationship(secondary=vacancy_vacancy_data_links,
-                                                             back_populates='vacancy')
+    data_links: Mapped[List['VacancyDataLink']] = relationship(back_populates='vacancy', cascade='all, delete-orphan')
+
+    @property
+    def vacancy_data(self) -> List['VacancyData']:
+        """
+        Attribute values of the vacancy
+        Значения атрибутов вакансии
+        """
+        return [link.data for link in self.data_links]
 
 
 class Statistic(Base):
@@ -186,8 +232,8 @@ class Service(Base):
 
 class VacancyWeb(Base):
     """
-    Class model for job vacancy URLs on the website
-    Класс-модель для URL-адресов вакансий на сайте
+    Class model for job vacancy pages on the website; one address has several versions if its vacancy was replaced
+    Класс-модель страниц вакансий на сайте; у адреса несколько версий, если вакансию по нему заменили
 
     Attributes:
         id: database record ID
@@ -196,7 +242,6 @@ class VacancyWeb(Base):
         last_check: datetime of the last URL check
         status_code: HTTP status code of the last request
         parsing_date: datetime of parsing
-        vacancy_id: link to the vacancy
     """
 
     __tablename__ = TableNames.VACANCY_WEB.value  # Table name in the database / Имя таблицы в базе данных
@@ -207,9 +252,7 @@ class VacancyWeb(Base):
     status_code: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     parsing_date: Mapped[Optional[datetime]]
     # Relationships to 'Vacancy' table / Связи с таблицей 'Vacancy'
-    vacancy_id: Mapped[int] = mapped_column(Integer, ForeignKey(f'{TableNames.VACANCIES.value}.id',
-                                                                ondelete='CASCADE'), nullable=True, index=True)
-    vacancy: Mapped['Vacancy'] = relationship(back_populates='vacancy_web')
+    vacancies: Mapped[List['Vacancy']] = relationship(back_populates='vacancy_web')
 
 
 class MessageSource(Base):
@@ -309,15 +352,54 @@ class DatabaseHandler:
             added = True
         return existing, added
 
-    @staticmethod
-    def setup_database_connection() -> None:
+    def latest_page(self, url: str) -> Optional[VacancyWeb]:
         """
-        Set the SQLite options for every new connection
-        Задает параметры SQLite для каждого нового подключения
+        The newest version of the page with the address
+        Самая новая версия страницы с этим адресом
+        """
+
+        return self.session.query(VacancyWeb).filter_by(url=url).order_by(VacancyWeb.id.desc()).first()
+
+    def get_page(self, url: str) -> tuple[VacancyWeb, bool]:
+        """
+        Find the newest version of the page or create the record
+        Находит самую новую версию страницы или создает запись
+
+        Returns:
+            The page and True if it was created
+        """
+
+        if page := self.latest_page(url):
+            return page, False
+        page = VacancyWeb(url=url)
+        self.session.add(page)
+        self.session.flush()
+        return page, True
+
+    def check_schema(self) -> None:
+        """
+        Refuse to work with a database of the previous schema, before anything is written to it
+        Отказывается работать с базой прежней схемы до того, как в нее что-то записано
+
+        Raises:
+            SystemExit: If the database has to be migrated
+        """
+
+        inspector = inspect(self.engine)
+        table = TableNames.VACANCIES.value
+        if inspector.has_table(table) and 'vacancy_web_id' not in {c['name'] for c in inspector.get_columns(table)}:
+            raise SystemExit(f'{GlobalConst.database_file}: old database schema, run / старая схема базы, выполните: '
+                             f'python -m tools.migrate_database <old.db> <new.db>')
+
+    @staticmethod
+    def setup_database_connection(engine: Engine) -> None:
+        """
+        Set the SQLite options for every new connection and start the transactions explicitly
+        Задает параметры SQLite для каждого нового подключения и начинает транзакции явно
         """
 
         # SQLite database setting / Параметры базы данных SQLite
-        @event.listens_for(Engine, "connect")
+        @event.listens_for(engine, "connect")
         def set_sqlite_pragma(dbapi_conn: Any, _: Any) -> None:
             """
             Run the PRAGMA statements on a new connection
@@ -332,8 +414,19 @@ class DatabaseHandler:
             cursor.execute("PRAGMA cache_size=-64000")  # 64MB cache
             cursor.execute("PRAGMA temp_store=MEMORY")  # Temporary data in RAM
             cursor.close()
+            # The driver does not start transactions itself, otherwise savepoints do not work
+            # Драйвер не начинает транзакции сам, иначе не работают точки сохранения
+            dbapi_conn.isolation_level = None
             # # Registering user functions in SQLite / Регистрируем пользовательские функции в SQLite
             # dbapi_conn.create_function("vac_attr", 1, get_vacancy_attr)
+
+        @event.listens_for(engine, "begin")
+        def begin_transaction(connection: Connection) -> None:
+            """
+            Start a transaction
+            Начинает транзакцию
+            """
+            connection.exec_driver_sql("BEGIN")
 
     def __init__(self) -> None:
         """
@@ -346,11 +439,15 @@ class DatabaseHandler:
         # The directory is not in git, create it on the first run / Каталога нет в git, создаем при первом запуске
         GlobalConst.database_file.parent.mkdir(exist_ok=True)
         self.engine = create_engine(f'sqlite:///{GlobalConst.database_file}')
-        self.setup_database_connection()
+        self.setup_database_connection(self.engine)
 
         # Creating tables in the database if they do not exist. Crating session
         # Создаем таблицы в базе данных, если они отсутствуют. Создаем сессию
+        self.check_schema()
         Base.metadata.create_all(self.engine)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(f'DROP VIEW IF EXISTS {VACANCY_FINAL_VIEW}')
+            connection.exec_driver_sql(VACANCY_FINAL_SQL)
         self.session = Session(self.engine)
 
         # We update or create static reference tables / Обновляем или создаем статические таблицы-справочники

@@ -57,7 +57,8 @@ def get_email_list(imap_client: IMAPClient, folder_name: str, last_date: str) ->
     """
 
     with imap_client as client:
-        client.select_folder(folder_name)
+        # Read-only: the letters are not marked as read / Только чтение: письма не помечаются прочитанными
+        client.select_folder(folder_name, readonly=True)
         # Receiving a list of email UIDs / Получаем список UID писем
         email_uids = client.search(['SINCE', last_date])
         # Receiving the bodies of letters / Получаем тела писем

@@ -10,14 +10,15 @@ import re
 import urllib.parse
 from abc import ABC, abstractmethod
 from collections import ChainMap
+from datetime import datetime
 from email import message_from_bytes, policy
 from typing import Any
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, Comment, Tag
 from config_handler import config, Repls
 from configs.config import MessageSources, MessageTypes, VacancyAttrs
 from email_handler import decode_email_field
-from utils import str_to_numeric, parse_date_string, html_to_text
+from utils import str_to_numeric, parse_date_string, html_to_text, normalize_vacancy_url
 
 
 class MessageParser(ABC):
@@ -62,7 +63,7 @@ class TgRawParser(MessageParser):
             message_text = message.message
         else:
             message_text = ''
-        message_type = tg_detect_message_type(message_text)
+        message_type = tg_detect_message_type(message_text or '')
         parsed_data = {
             'date': message.date.astimezone(),
             'message_id': message.id,
@@ -122,6 +123,8 @@ class TgVacancyParser(MessageParser):
             message_part = message_part.replace('\n\n', '\n').strip()
             # Извлечение строк с необходимой информацией / Extracting lines with the necessary information
             strings = message_part.split('\n')
+            if len(strings) < 2:
+                continue  # A single line is not a vacancy / Одна строка - не вакансия
             str_1 = re.sub(r'[*_`]+', '', strings[0]).replace('  ', ' ')
             str_2 = re.sub(r'[*_`]+', '', strings[1]).replace('  ', ' ')
             str_last = re.sub(r'[*_`]+', '', strings[-1]).replace('  ', ' ')
@@ -129,12 +132,9 @@ class TgVacancyParser(MessageParser):
             parsed_data[VacancyAttrs.JOB_DESC_PREV.attr_id] = '\n'.join(strings[2:-2] if len(strings) > 4 else [])
             # Extracting the position and company name / Извлечение позиции, названия компании
             matching_pcn = re.split(f"{'|'.join(config.tg_vacancy_text_signs.position_company)}", str_1)
-            if matching_pcn:
-                parsed_data[VacancyAttrs.POSITION.attr_id] = matching_pcn[0]
-                if len(matching_pcn) > 1:
-                    parsed_data[VacancyAttrs.COMPANY.attr_id] = matching_pcn[1]
-            else:
-                parsed_data[VacancyAttrs.POSITION.attr_id] = str_1
+            parsed_data[VacancyAttrs.POSITION.attr_id] = matching_pcn[0]
+            if len(matching_pcn) > 1:
+                parsed_data[VacancyAttrs.COMPANY.attr_id] = matching_pcn[1]
             # Extracting the company location and experience requirements / Извлечение локации компании, опыта работы
             location_experience_signs = config.tg_vacancy_text_signs.location_experience
             matching_cle = re.search(
@@ -153,7 +153,7 @@ class TgVacancyParser(MessageParser):
             # Extracting full vacancy text URL on the website / Извлечение URL вакансии на сайте
             matching_url = re.search(config.regex_patterns.url, message_part)
             if matching_url:
-                parsed_data[VacancyAttrs.URL.attr_id] = matching_url.group(0)
+                parsed_data[VacancyAttrs.URL.attr_id] = normalize_vacancy_url(matching_url.group(0))
             # Extracting subscription to job vacancy messages / Извлечение информации о подписке рассылки
             matching_sbs = re.sub(f'{"|".join(config.tg_vacancy_text_signs.subscription)}', '', str_last)
             if matching_sbs:
@@ -167,7 +167,7 @@ class TgVacancyParser(MessageParser):
             parsing_error = get_parsing_error(parsed_data, parsed_field_ids, message_part)
             # Проверка на неправильное разделение вакансий / Checking for incorrect vacancy splitting
             if message_part.find('\n\n') != -1:
-                parsing_error += ', separate' if parsing_error else 'separate'
+                parsing_error = f'{parsing_error}, separate' if parsing_error else 'separate'
             parsed_data['message_parsing_error'] = parsing_error
             parsed_vacancies_data.append(parsed_data)
         return parsed_vacancies_data
@@ -295,6 +295,9 @@ class EmailRawParser(MessageParser):
         # Определение типа сообщения / Determining the message type
         message_type = email_detect_message_type(parsed_data['html'])
         parsed_data['message_type_id'] = message_type.get_message_type_id(message_type)
+        # Only what the parsing needs is saved / Сохраняется только то, что нужно для разбора
+        parsed_data['html'] = clean_email_html(parsed_data['html'])
+        parsed_data['text'] = clean_email_text(parsed_data['text'])
         # Подсчет успешно распарсенных полей / Counting successfully parsed fields
         parsed_fields = ['email_uid', 'date', 'text', 'html']
         unsuccessfully_parsed_fields = [field for field in parsed_fields if parsed_data.get(field) is None]
@@ -330,9 +333,9 @@ class EmailVacancyParserVer0(MessageParser):
         soup = BeautifulSoup(html, 'lxml')
         # Разделение HTML сообщения с несколькими вакансиями на отдельные части по заданному тегу и стилю
         sels = config.email_vacancy_sel_0
-        message_parts = None
+        message_parts: list = []
         for splitter in sels.splitter_selectors:
-            if message_parts is None:
+            if not message_parts:
                 message_parts = soup.find_all(splitter.tag, **attr_checker(splitter.attr_name, splitter.attr_value))
         # Обработка каждой части HTML сообщения с вакансией
         for message_part in message_parts:
@@ -343,7 +346,7 @@ class EmailVacancyParserVer0(MessageParser):
             if position_url_tag:
                 parsed_data[VacancyAttrs.POSITION.attr_id] = position_url_tag.get_text(strip=True)
                 # URL находится в атрибуте href
-                parsed_data[VacancyAttrs.URL.attr_id] = get_real_url(position_url_tag.get('href'))
+                parsed_data[VacancyAttrs.URL.attr_id] = get_real_url(str(position_url_tag.get('href') or ''))
             # Company name / Извлечение названия компании
             sel = sels.company_selector
             company_tag = message_part.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
@@ -371,16 +374,14 @@ class EmailVacancyParserVer0(MessageParser):
                 # Remove the salary to leave the location and experience / Убираем зарплату, остаются локация и опыт
                 tag_text = tag_text.replace(salary_text, '').strip()
                 # Extracting a company location and experience requirements / Извлечение локации компании, опыта работы
-                parts = [part.strip() for part in tag_text.split('·') if part.strip()]
-                experience_text = None
-                if len(parts) >= 1:
-                    experience_text = parts[0]
+                parts = [part.strip() for part in tag_text.split('·')]
+                # The mark of a product company is neither a location nor experience
+                # Отметка о продуктовой компании - не локация и не опыт
+                parts = [part for part in parts if part and 'Український продукт' not in part]
+                experience_text = parts[0] if parts else None
                 if len(parts) >= 2:
                     experience_text = parts[1]
                     parsed_data[VacancyAttrs.LOCATION.attr_id] = parts[0]
-                if 'Український продукт' in experience_text:
-                    experience_text = parts[0]
-                    del parsed_data[VacancyAttrs.LOCATION.attr_id]
                 if experience := str_to_numeric(remove_repl(experience_text, config.web_vacancy_repls.experience)):
                     parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = experience
             # Description: the first <p> after the main table / Описание: первый <p> после таблицы с основными данными
@@ -437,7 +438,7 @@ class EmailVacancyParserVer1(MessageParser):
             if position_url_tag:
                 parsed_data[VacancyAttrs.POSITION.attr_id] = position_url_tag.get_text(strip=True)
                 # URL находится в атрибуте href
-                parsed_data[VacancyAttrs.URL.attr_id] = get_real_url(position_url_tag.get('href'))
+                parsed_data[VacancyAttrs.URL.attr_id] = get_real_url(str(position_url_tag.get('href') or ''))
             # Salary / Извлечение информации о зарплате
             salary_tag = message_part.select_one(sels.salary_selector)
             salary_text = ''
@@ -461,6 +462,7 @@ class EmailVacancyParserVer1(MessageParser):
             details_tag = message_part.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
             if details_tag:
                 parts = [part.strip() for part in details_tag.get_text().split('·')]
+                parts += [''] * (4 - len(parts))  # Missing details are empty / Отсутствующие детали - пустые
                 if parts[0]:
                     # Extracting the experience requirements / Извлечение опыта работы
                     matching = re.search(
@@ -545,14 +547,20 @@ class WebVacancyParser(MessageParser):
         # Position / Извлечение позиции
         position_tag = soup.select_one(sels.position_selector)
         if position_tag:
-            nested_span = position_tag.find('span')
-            if nested_span:
-                nested_span.decompose()
+            # Badges and the salary stand inside the title / Пометки и зарплата стоят внутри заголовка
+            for extra_tag in position_tag.select(sels.position_extra_selector):
+                extra_tag.decompose()
             parsed_data[VacancyAttrs.POSITION.attr_id] = html_to_text(position_tag.get_text(strip=True))
         # Company / Компания
         company_tag = soup.select_one(sels.company_selector)
         if company_tag:
             parsed_data[VacancyAttrs.COMPANY.attr_id] = html_to_text(company_tag.get_text(strip=True))
+        elif soup.title and (position := parsed_data.get(VacancyAttrs.POSITION.attr_id)):
+            # A page without the company block names it in the title of the window
+            # Страница без блока компании называет ее в заголовке окна
+            title_pattern = re.escape(str(position)) + sels.title_company_pattern
+            if matching := re.match(title_pattern, soup.title.get_text(strip=True)):
+                parsed_data[VacancyAttrs.COMPANY.attr_id] = matching.group(1)
         # Job description / Описание вакансии
         sel = sels.job_desc_selector
         job_desc_tag = soup.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
@@ -562,9 +570,9 @@ class WebVacancyParser(MessageParser):
         sel = sels.url_selector
         url_tag = soup.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
         if url_tag:
-            parsed_data[VacancyAttrs.URL.attr_id] = str(url_tag['href']).split('-', 1)[0]
+            parsed_data[VacancyAttrs.URL.attr_id] = normalize_vacancy_url(str(url_tag.get('href') or ''))
         # Инициализируем список заметок / Initializing the notes list
-        notes = []
+        notes: list[str] = []
         # Extracting tech stack / Извлечение технического стека
         tech_stack = {}
         tech_stack_h2 = soup.find(lambda tag: tag.name == 'h2' and any(
@@ -588,11 +596,11 @@ class WebVacancyParser(MessageParser):
         tech_stack.pop('Russian', None)
         if tech_stack:
             for tech, skill in tech_stack.items():
-                if skill:
-                    notes.append(remove_repl(f'{tech}: {skill}', repls.notes))
+                if skill and (note := remove_repl(f'{tech}: {skill}', repls.notes)):
+                    notes.append(note)
         # Filling the lingvo level / Заполнение уровня знания языка
         lingvo = {}
-        lingvo_list = []
+        lingvo_list: list[str] = []
         lingvo_table = None
         lingvo_in_card = None
         lingvo_h2 = soup.find(lambda tag: tag.name == 'h2' and any(
@@ -603,15 +611,15 @@ class WebVacancyParser(MessageParser):
             lingvo.update(lingvo_table)
         if lingvo:
             # The English level is taken separately / Уровень английского извлекаем отдельно
-            if lingvo.get('English'):
-                lingvo_list.append(remove_repl(lingvo.pop('English'), repls.lingvo))
-            if lingvo.get('Англійська'):
-                lingvo_list.append(remove_repl(lingvo.pop('Англійська'), repls.lingvo))
+            for english in ('English', 'Англійська'):
+                if lingvo.get(english) and (level := remove_repl(lingvo.pop(english), repls.lingvo)):
+                    lingvo_list.append(level)
             # Other languages go to notes / Требования к остальным языкам записываем в заметки
             for language, skill in lingvo.items():
-                notes.append(remove_repl(f'{language}: {skill}', repls.notes))
+                if note := remove_repl(f'{language}: {skill}', repls.notes):
+                    notes.append(note)
         # Job card processing / Разбор карточки вакансии
-        employment = []
+        employment: list[str] = []
         salary_text = ''
         job_card_tag = soup.select_one(sels.job_card_selector)
         if job_card_tag:
@@ -651,16 +659,18 @@ class WebVacancyParser(MessageParser):
                             if experience:
                                 parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = str_to_numeric(experience[0])
                         case 1:  # Work format / Формат работы
-                            employment.append(remove_repl(req_str, repls.employment))
+                            if work_format := remove_repl(req_str, repls.employment):
+                                employment.append(work_format)
                         case 2:  # Candidate locations / Локации кандидатов
                             parsed_data[VacancyAttrs.CANDIDATE_LOCATIONS.attr_id] = (
                                 remove_repl(req_str, repls.candidate_locations))
                         case 3:  # Languages / Языки
                             lingvo_in_card = remove_repl(req_str, repls.lingvo)
                             if lingvo_in_card in ChainMap(*repls.lingvo.repl).keys():
-                                lingvo_list.append(lingvo_in_card)
+                                lingvo_list.append(str(lingvo_in_card))
                             else:
-                                notes.append(lingvo_in_card)
+                                if lingvo_in_card:
+                                    notes.append(lingvo_in_card)
                                 lingvo_in_card = None
                         case _:  # Other requirements go to notes / Прочие требования - в заметки
                             notes.append(req_str)
@@ -678,8 +688,9 @@ class WebVacancyParser(MessageParser):
                 for index, li_tag in enumerate(all_li_tag or []):
                     match index:
                         case 0:  # Work format / Формат работы
-                            employment.append(
-                                remove_repl(html_to_text(li_tag.get_text(strip=True)), repls.employment))
+                            if work_format := remove_repl(html_to_text(li_tag.get_text(strip=True)),
+                                                          repls.employment):
+                                employment.append(work_format)
                         case 1:  # Domain / Сфера
                             parsed_data[VacancyAttrs.DOMAIN.attr_id] = remove_repl(
                                 html_to_text(li_tag.get_text(strip=True)), repls.domain)
@@ -724,7 +735,7 @@ def tg_detect_message_type(msg_text: str) -> MessageTypes:
     Определяет тип сообщения Telegram по сигнатурам в тексте
     """
     result = MessageTypes.TG_UNKNOWN
-    for config_type_name in config.tg_messages_signs.model_fields.keys():
+    for config_type_name in type(config.tg_messages_signs).model_fields:
         matching = re.search(f"{'|'.join(getattr(config.tg_messages_signs, config_type_name))}", msg_text)
         if matching:
             result = MessageTypes.get_message_type_by_config_name(config_type_name)
@@ -745,6 +756,68 @@ def email_detect_message_type(email_html: str) -> MessageTypes:
         if soup.find_all(vacancy_signs.tag, **attr_checker(vacancy_signs.attr_name, vacancy_signs.attr_value)):
             result = MessageTypes.EMAIL_VACANCY
     return result
+
+
+def clean_email_html(email_html: str) -> str:
+    """
+    Keep only the vacancy cards of a letter, with the direct addresses of the vacancies instead of the tracking links.
+    Unsubscribe and settings links, tracking pixels and everything around the cards are removed
+    Оставляет только карточки вакансий письма с прямыми адресами вакансий вместо ссылок отслеживания.
+    Ссылки отписки и настроек, пиксели отслеживания и все вокруг карточек удаляется
+
+    Returns:
+        The cleaned HTML; a letter without cards keeps its text, only without links and pictures
+    """
+
+    if not email_html:
+        return email_html
+    soup = BeautifulSoup(email_html, 'lxml')
+    for tag in soup(['head', 'script', 'style', 'meta', 'link', 'img']):
+        tag.decompose()
+    for comment in soup.find_all(string=lambda text: isinstance(text, Comment)):
+        comment.extract()
+    for tag in soup.find_all(True):
+        for attr_name in ('src', 'srcset', 'background'):
+            del tag[attr_name]
+        if tag.has_attr('href'):
+            if address := get_real_url(str(tag['href'])):
+                tag['href'] = address
+            else:
+                del tag['href']
+    selectors = [*config.email_messages_signs.vacancy, config.email_vacancy_sel_1.splitter_selector,
+                 *config.email_vacancy_sel_0.splitter_selectors]
+    found: list[Tag] = []
+    for selector in selectors:
+        found.extend(soup.find_all(selector.tag, **attr_checker(selector.attr_name, selector.attr_value)))
+    found_ids = {id(card) for card in found}
+    # The outermost cards in the order of the letter / Внешние карточки в порядке письма
+    cards = [tag for tag in soup.find_all(True)
+             if id(tag) in found_ids and not any(id(parent) in found_ids for parent in tag.parents)]
+    if not cards:
+        return str(soup)
+    # A table cell is kept inside a table / Ячейка таблицы остается внутри таблицы
+    parts = [f'<table><tr>{card}</tr></table>' if card.name == 'td' else str(card) for card in cards]
+    return f'<html><body>{''.join(parts)}</body></html>'
+
+
+def clean_email_text(text: str) -> str:
+    """
+    Keep only the direct addresses of vacancies among the links of the plain text of a letter
+    Оставляет из ссылок текстовой части письма только прямые адреса вакансий
+    """
+
+    return re.sub(r'https?://[^\s"\'<>)\]]+', lambda match: get_real_url(match.group(0)) or '', text)
+
+
+def email_vacancy_parser(date: datetime) -> MessageParser:
+    """
+    The parser of the letter format used on the date
+    Парсер формата письма, действовавшего на эту дату
+    """
+
+    if date.replace(tzinfo=None) <= datetime(2025, 1, 24):
+        return EmailVacancyParserVer0()
+    return EmailVacancyParserVer1()
 
 
 def remove_repl(text: str | None, patterns: Repls) -> str | None:
@@ -775,6 +848,8 @@ def get_salary(salary_str: str) -> tuple[float | None, float | None]:
         Lower and upper bounds, both None if there is no salary
     """
     salary_from = salary_to = None
+    # Commas between thousands are not decimal points / Запятые между разрядами тысяч - не десятичные
+    salary_str = re.sub(r'(?<=\d),(?=\d{3}(?!\d))', '', salary_str)
     matching = re.search(fr'{config.regex_patterns.salary_range}\Z', salary_str)
     if matching:
         if len(matching.groups()) == 2:
@@ -788,47 +863,39 @@ def get_salary(salary_str: str) -> tuple[float | None, float | None]:
     return salary_from, salary_to
 
 
-def get_real_url(mandrillapp_url: str) -> str | None:
+def get_real_url(link: str) -> str | None:
     """
-    Extract the real address from a Mandrill tracking link, cut at the first hyphen
-    Извлекает настоящий адрес из ссылки отслеживания Mandrill, обрезая по первому дефису
+    Take the address of a vacancy out of a Mandrill tracking link or a direct link
+    Извлекает адрес вакансии из ссылки отслеживания Mandrill или из прямой ссылки
 
     Args:
-        mandrillapp_url: Link like https://mandrillapp.com/track/click/...?p=...
+        link: Link like https://mandrillapp.com/track/click/...?p=... or a direct one
     Returns:
-        The real address, or the link itself if the address cannot be extracted
+        The normalized address of the vacancy, or None if there is none, so that nothing else is saved or requested
     """
-    result = mandrillapp_url
+    address: str | None = link
     try:
         # Извлекаем параметр p из URL
-        parsed = urllib.parse.urlparse(mandrillapp_url)
+        parsed = urllib.parse.urlparse(link)
         params = urllib.parse.parse_qs(parsed.query)
-        if 'p' in params:
+        if parsed.hostname == 'mandrillapp.com' and 'p' in params:
             # Value of the `p` parameter / Значение параметра p
             base64_data = params['p'][0]
             # Корректируем padding для base64. Base64 строка должна быть кратна 4
-            missing_padding = len(base64_data) % 4
-            if missing_padding:
-                base64_data += '=' * (4 - missing_padding)
+            base64_data += '=' * (-len(base64_data) % 4)
             # Декодируем base64. Пробуем оба варианта декодирования
             try:
                 decoded_bytes = base64.urlsafe_b64decode(base64_data)
             except binascii.Error:
-                try:
-                    decoded_bytes = base64.b64decode(base64_data)
-                except binascii.Error as err:
-                    raise ValueError(f"Invalid base64 data: {base64_data}") from err
-            decoded_str = decoded_bytes.decode('utf-8')
+                decoded_bytes = base64.b64decode(base64_data)
             # Парсим JSON и извлекаем вложенный JSON из поля 'p'
-            json_data = json.loads(decoded_str)
-            inner_json_str = json_data.get('p', '')
-            if inner_json_str:
-                # Извлекаем реальный URL, декодируем экранированные слэши, убираем параметры отслеживания
-                inner_json = json.loads(inner_json_str)
-                result = inner_json.get('url', '').replace('\\/', '/').split('-', 1)[0]
-    except (ValueError, KeyError, json.JSONDecodeError, binascii.Error) as e:
-        print(f'Unable to retrieve URL from {mandrillapp_url[:100]}...: {e}')
-    return result
+            inner_json = json.loads(json.loads(decoded_bytes.decode('utf-8'))['p'])
+            # Извлекаем реальный URL, декодируем экранированные слэши
+            address = inner_json['url'].replace('\\/', '/')
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f'Unable to retrieve URL from a tracking link: {type(e).__name__}')
+        return None
+    return normalize_vacancy_url(address)
 
 
 def attr_checker(attr_name: str, required_attrs: list[str]) -> dict:
@@ -890,8 +957,8 @@ def attr_checker(attr_name: str, required_attrs: list[str]) -> dict:
 
 def get_parsing_error(parsed_data: dict, parsed_field_ids: list[int], salary_text: str) -> str | None:
     """
-    Describe the fields that were not parsed; the salary is expected only if its text has a "$"
-    Описывает неразобранные поля; зарплата ожидается, только если в ее тексте есть "$"
+    Describe the fields that were not parsed; the salary is expected only if its text has an amount with a "$"
+    Описывает неразобранные поля; зарплата ожидается, только если в ее тексте есть сумма со знаком "$"
 
     Args:
         parsed_field_ids: Expected attribute IDs, the salary ones are removed from the list if not expected
@@ -901,7 +968,8 @@ def get_parsing_error(parsed_data: dict, parsed_field_ids: list[int], salary_tex
         The names of the lost fields, or None if all are parsed
     """
 
-    if salary_text.find('$') == -1:
+    # "$" without digits is not a salary / "$" без цифр - не зарплата
+    if not re.search(r'\$\s?\d|\d\s?\$', salary_text):
         if VacancyAttrs.SALARY_FROM.attr_id in parsed_field_ids:
             parsed_field_ids.remove(VacancyAttrs.SALARY_FROM.attr_id)
         if VacancyAttrs.SALARY_TO.attr_id in parsed_field_ids:

@@ -91,7 +91,6 @@ def test_empty_text(parser: TgVacancyParser | TgStatisticParser) -> None:
     assert not parser.parse(text='')
 
 
-@pytest.mark.xfail(strict=True, reason='Stage 3: IndexError on a part of one line')
 def test_part_of_one_line() -> None:
     """
     A part of a single line does not break the parsing

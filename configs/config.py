@@ -31,6 +31,10 @@ class GlobalConst:
     user_agent = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
                   'Chrome/58.0.3029.110 Safari/537.3')
     start_date = datetime(2020, 1, 1)
+    max_redirects = 5  # Redirects followed within one vacancy / Переходы в пределах одной вакансии
+    # Parameters that must be set in the .env file / Параметры, которые должны быть заданы в файле .env
+    required_settings = ('APP_API_ID', 'APP_API_HASH', 'PHONE', 'TELEGRAM_PASSWORD', 'BOT_NAME',
+                         'IMAP_HOST', 'IMAP_PORT', 'USERNAME', 'IMAP_PASSWORD', 'FOLDER_NAME')
 
 
 class MessageSources(Enum):

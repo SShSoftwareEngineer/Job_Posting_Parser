@@ -40,10 +40,13 @@ SQLite (SQLAlchemy). Консольное приложение для одног
 - БД - `database/job_archive.db` (не в git).
 - Файлы: `job_posting_parser.py` (этапы обработки), `parsers.py`, `database_handler.py` (модели и запись),
   `telegram_handler.py`, `email_handler.py`, `config_handler.py`, `utils.py`.
+- `tools/migrate_database.py` - разовый перенос БД на нынешнюю схему (создает новый файл).
 - `tools/telegram_qr_login.py` - разовый вход в Telegram по QR для создания или обновления `configs/.session`.
 - Импорт `database_handler` сразу открывает БД в текущем каталоге (и создает ее, если файла нет).
 - Два формата писем, граница - 24.01.2025 (`EmailVacancyParserVer0` и `Ver1`).
-- Представление `vacancy_final` есть только в самой БД, в коде его пока нет. Им пользуются: не ломать.
+- Представление `vacancy_final` пересоздается из `database_handler.py` при каждом открытии БД. Им пользуются: не
+  ломать колонки.
+- `vacancy_web` хранит версии страниц: `url` не уникален, вакансии ссылаются на версию через `vacancy_web_id`.
 - Репозиторий публичный: не добавлять в git `.env`, `*.db`, `*.session`, `Notes/`.
 - Тестовые данные можно брать из настоящих вакансий; ссылки отслеживания и отписки заменять выдуманными.
 - Тесты - pytest, Telegram, IMAP и HTTP заменяются заглушками Запуск: `poetry run pytest`.
