@@ -97,3 +97,18 @@ def test_part_of_one_line() -> None:
     Часть из одной строки не ломает разбор
     """
     TgVacancyParser().parse(text='Python Developer\n__Subscription:__ x\n\nHello')
+
+
+@pytest.mark.parametrize('line, experience', [('__7 years of experience, $4500-5500__', 7),
+                                              ('__0.5 years of experience__', 0.5), ('__No experience__', 0)])
+def test_experience_without_location(line: str, experience: float) -> None:
+    """
+    A message without a location gives the experience and no error about the location or an absent salary
+    Сообщение без локации дает опыт без ошибки о локации и об отсутствующей зарплате
+    """
+    text = f'**Developer** в Company\n{line}\nBudget of $100 million\n__Subscription:__ Python'
+    vacancy = TgVacancyParser().parse(text=text)[0]
+    assert vacancy[Attr.EXPERIENCE.attr_id] == experience
+    error = str(vacancy['message_parsing_error'])
+    assert 'location' not in error and 'experience' not in error
+    assert 'salary' not in error

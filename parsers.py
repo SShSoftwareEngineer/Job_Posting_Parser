@@ -138,12 +138,12 @@ class TgVacancyParser(MessageParser):
             # Extracting the company location and experience requirements / Извлечение локации компании, опыта работы
             location_experience_signs = config.tg_vacancy_text_signs.location_experience
             matching_cle = re.search(
-                f'(.+), {config.regex_patterns.numeric}? ?({"|".join(location_experience_signs)})', str_2)
+                f'(?:(.+), )?{config.regex_patterns.numeric}? ?({"|".join(location_experience_signs)})', str_2)
             if matching_cle:
                 parsed_data[VacancyAttrs.LOCATION.attr_id] = matching_cle.group(1)
-                parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = str_to_numeric(matching_cle.group(2))
-                if matching_cle.group(2) is None and matching_cle.group(3) is not None:
-                    parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = 0
+                # A sign without a number means no experience / Признак без числа означает отсутствие опыта
+                years = matching_cle.group(2)
+                parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = str_to_numeric(years) if years else 0
             # Extracting salary information / Извлечение информации о зарплате
             salary_min, salary_max = get_salary(str_2)
             if salary_min:
@@ -164,7 +164,12 @@ class TgVacancyParser(MessageParser):
                                 VacancyAttrs.SALARY_FROM.attr_id, VacancyAttrs.SALARY_TO.attr_id,
                                 VacancyAttrs.COMPANY.attr_id, VacancyAttrs.URL.attr_id,
                                 VacancyAttrs.SUBSCRIPTION.attr_id]
-            parsing_error = get_parsing_error(parsed_data, parsed_field_ids, message_part)
+            # Newer messages have no location / В новых сообщениях локации нет
+            if matching_cle and not matching_cle.group(1):
+                parsed_field_ids.remove(VacancyAttrs.LOCATION.attr_id)
+            # The salary stands in the second line, amounts in the description are not it
+            # Зарплата стоит во второй строке, суммы из описания к ней не относятся
+            parsing_error = get_parsing_error(parsed_data, parsed_field_ids, str_2)
             # Проверка на неправильное разделение вакансий / Checking for incorrect vacancy splitting
             if message_part.find('\n\n') != -1:
                 parsing_error = f'{parsing_error}, separate' if parsing_error else 'separate'
@@ -586,6 +591,8 @@ class WebVacancyParser(MessageParser):
         if more_tech_stack_tag:
             tech_stack.update(table_parsing(more_tech_stack_tag))
         second_tech_stack = soup.select(sels.second_tech_stack_selector)
+        # Some pages have no block of skills at all / На части страниц блока навыков нет совсем
+        has_skills_block = bool(tech_stack_tag or second_tech_stack)
         if second_tech_stack:
             second_tech_stack_list = second_tech_stack[0].get_text(strip=True).split(', ')
             second_tech_stack_dict = dict.fromkeys(second_tech_stack_list, '')
@@ -681,6 +688,7 @@ class WebVacancyParser(MessageParser):
                     parsed_data[VacancyAttrs.MAIN_TECH.attr_id] = html_to_text(main_tech_tag.get_text(strip=True))
                 tech_stack_tag = ul_tag.find('table')
                 if tech_stack_tag:
+                    has_skills_block = True
                     tech_stack.update(table_parsing(tech_stack_tag))
                 # Block 3: the company / Блок № 3. Характеристики компании
                 ul_tag = all_ul_tag[2]
@@ -725,6 +733,8 @@ class WebVacancyParser(MessageParser):
                             VacancyAttrs.MAIN_TECH.attr_id, VacancyAttrs.TECH_STACK.attr_id, ]
         if not lingvo_table and not lingvo_in_card:
             parsed_field_ids.remove(VacancyAttrs.LINGVO.attr_id)
+        if not has_skills_block:
+            parsed_field_ids.remove(VacancyAttrs.TECH_STACK.attr_id)
         parsed_data['web_parsing_error'] = get_parsing_error(parsed_data, parsed_field_ids, salary_text)
         return parsed_data
 

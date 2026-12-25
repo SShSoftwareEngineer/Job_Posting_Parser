@@ -82,3 +82,14 @@ def test_title_without_company_block(heading: str) -> None:
     html = f'<html><head><title>Odoo Developer в Graz.tech – Djinni</title></head><body>{heading}</body></html>'
     data = WebVacancyParser().parse(html=html)
     assert (data[Attr.POSITION.attr_id], data[Attr.COMPANY.attr_id]) == ('Odoo Developer', 'Graz.tech')
+
+
+@pytest.mark.parametrize('body, reported', [('<p>text</p>', False),
+                                            ('<h2>Required skills</h2><table><tr><td></td></tr></table>', True)])
+def test_missing_skills_are_reported_only_with_their_block(body: str, reported: bool) -> None:
+    """
+    A page without a block of skills has nothing to lose
+    На странице без блока навыков терять нечего
+    """
+    data = WebVacancyParser().parse(html=f'<html><body>{body}</body></html>')
+    assert ('tech_stack' in str(data['web_parsing_error'])) is reported
