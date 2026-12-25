@@ -8,7 +8,9 @@ from pathlib import Path
 class GlobalConst:
     private_settings_file = Path(
         'configs') / '.env'  # Confidential data file name / Имя файла с конфиденциальными данными
-    database_file = 'full_vacancies.db'  # SQLite file name / Имя файла SQLite базы данных
+    database_file = Path('database') / 'job_archive.db'  # SQLite file name / Имя файла SQLite базы данных
+    # Telegram session file (a secret) / Файл сессии Telegram (секрет)
+    session_file = Path('configs') / '.session'
     excel_file = 'exported_data.xlsx'  # Exported MS Excel file name / Имя экспортируемого файла MS Excel
     parse_config_file = Path('config.toml')  # Configuration data file / Имя файла конфигурации
     timeout_seconds = 10  # Timeout for HTTP requests in seconds / Таймаут для HTTP запросов в секундах

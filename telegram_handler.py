@@ -4,6 +4,7 @@ from sys import maxsize
 from typing import List
 from telethon import TelegramClient
 from telethon.tl.custom import Message
+from configs.config import GlobalConst
 
 
 def init_tg_client(api_id: int, api_hash: str, phone: str, password: str = None) -> TelegramClient:
@@ -11,7 +12,7 @@ def init_tg_client(api_id: int, api_hash: str, phone: str, password: str = None)
     Инициализирует клиент Telegram
     """
     global _tg_client
-    _tg_client = TelegramClient('.session', api_id, api_hash).start(phone, password)
+    _tg_client = TelegramClient(str(GlobalConst.session_file), api_id, api_hash).start(phone, password)
     return _tg_client
 
 

@@ -167,14 +167,15 @@ Old/
 #.idea/
 /notes.txt
 /pyvenv.cfg
-/.Database Scheme.vpp.lck
-/Database Scheme.vpp.*
-/Config Scheme.vpp.*
-/.session
 /service_for_database.py
-/full_vacancies.db
-/full_vacancies.xlsx
 /Notes/
-/.session-journal
-/full_vacancies.db-shm
-/full_vacancies.db-wal
+
+# Data and secrets / Данные и секреты
+/database/
+*.db
+*.db-shm
+*.db-wal
+*.session
+*.session-journal
+.session
+.session-journal
