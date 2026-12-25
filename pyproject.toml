@@ -21,8 +21,6 @@ dependencies = [
     "imapclient (>=3.1.0,<4.0.0)",
     "dotenv (>=0.9.9,<0.10.0)",
     "pandas (>=3.0.0,<4.0.0)",
-    "pylint (>=4.0.4,<5.0.0)",
-    "mypy (>=1.19.1,<2.0.0)",
     "radon (>=6.0.1,<7.0.0)",
     "lxml-stubs (>=0.5.1,<0.6.0)",
     "pandas-stubs (>=2.3.3.260113,<3.0.0.0)",
@@ -36,6 +34,12 @@ dependencies = [
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
 build-backend = "poetry.core.masonry.api"
+
+#----- Pytest config -----
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
 
 #----- PyLint config -----
 
@@ -71,3 +75,10 @@ module = [
     "aiohttp.*"  # Иногда тоже может капризничать без типов
 ]
 ignore_missing_imports = true
+
+[dependency-groups]
+dev = [
+    "pytest (>=9.2.0,<10.0.0)",
+    "pylint (>=4.2.1,<5.0.0)",
+    "mypy (>=2.5.0,<3.0.0)"
+]
