@@ -13,10 +13,18 @@
   Результат: 41 тест проходит, 15 помечены `xfail` как известные ошибки этапа 3. Образцы в `tests/fixtures/` взяты из
   настоящих сообщений, ссылки отслеживания выдуманы. Actions запускает только pytest, на GitHub еще не проверен.
 
-- [ ] **Этап 2. Docstring и комментарии** (`docs/docstrings`): адаптировать `docs/docstring-style.md`, привести код к
+- [x] **Этап 2. Docstring и комментарии** (`docs/docstrings`): адаптировать `docs/docstring-style.md`, привести код к
   стилю, тест стиля. Добавить в GitHub Actions `mypy` и `pylint` (сейчас mypy не запускается).
   По инспекции PyCharm (`Notes/Inspection`): уточнить типы там, где в аннотацию не входит `None` (`parsers.py`,
   `utils.py`, `telegram_handler.py`, `get_name_by_id`), исключить `tests/fixtures/` из инспекций.
+  Решения пользователя: секции `Args` / `Returns` / `Raises` - только где есть что сказать; тест стиля без списка
+  исключений, `pylint.extensions.docparams` подключен; подавления - только вынужденные; `pylint` в CI обязателен для
+  приложения и тестов; `mypy` в CI с `continue-on-error` до этапа 3.
+  Результат: docstring, комментарии и аннотации приведены к `docs/docstring-style.md`; тесты проходят (51, еще 15
+  `xfail`), `pylint` - 10.00, `mypy` - 17 ошибок этапа 3. Настройки `mypy` перенесены в свою секцию, добавлен
+  `configs/__init__.py` (без него `mypy` видел `config.py` под двумя именами). Убрано 17 подавлений `pylint` и один
+  `type: ignore`; в `cleanup_loop` добавлено `broad-exception-caught`. Изменения в коде не должны менять поведение.
+  `tests/fixtures/` исключен в локальном `.idea` (не в git). GitHub Actions на GitHub еще не проверен.
 
 - [ ] **Этап 3. Ошибки и уязвимости** (`fix/parsing-and-storage`): падения на входных данных, потеря связей со
   ссылками (смена схемы и перенос данных), разбор зарплат и описаний, проверка домена ссылок, `vacancy_final` в коде,
@@ -29,6 +37,10 @@
   страниц, название компании склеено с позицией), сохраненные страницы разобрать заново; отметка уровня зарплаты `$$`
   в новых письмах считается ошибкой разбора.
   По инспекции: отсутствующий параметр в `configs/.env` должен давать понятное сообщение.
+  По `mypy` (17 ошибок), после исправления убрать `continue-on-error` в `.github/workflows/tests.yml`: параметры из
+  `.env` могут быть `None`; `get_parsing_error(...)` + `'separate'` падает, если других ошибок нет; `None` в ссылке,
+  в тексте опыта, в списках форматов работы и языков; пустой список `splitter_selectors`.
+  По тестам: предупреждение Pydantic о `model_fields` у экземпляра в `tg_detect_message_type`.
 
 - [ ] **Этап 4. Представление проекта** (`docs/presentation`): README, `LICENSE`, `docs/development.md`, карточка и три
   brief в `Notes/`, описания проекта.
@@ -37,5 +49,7 @@
   неиспользуемые `pandas`, `openpyxl`, `pandas-stubs`, заменить `dotenv` на `python-dotenv`, перенести `radon` и
   пакеты типов в `dev`; мажорные обновления `imapclient` и `cryptg` - по отдельности, с проверкой на настоящей почте и
   Telegram.
+  Разделение функций позволит убрать подавления `too-many-locals`, `too-many-branches`, `too-many-statements` в
+  `parsers.py` и `job_posting_parser.py`: они указывают на настоящий недостаток кода.
 
 - [ ] **После слияния всех веток. Очистка истории git** (делает пользователь, `Notes/git-history-cleanup.md`).

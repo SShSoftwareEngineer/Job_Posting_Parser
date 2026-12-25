@@ -43,7 +43,9 @@ def test_new_format(sample: Callable[[str], str]) -> None:
     A vacancy card of the format used after 24.01.2025
     Карточка вакансии в формате после 24.01.2025
     """
-    [vacancy] = EmailVacancyParserVer1().parse(html=sample('email_vacancy_v1.html'))
+    vacancies = EmailVacancyParserVer1().parse(html=sample('email_vacancy_v1.html'))
+    assert len(vacancies) == 1
+    vacancy = vacancies[0]
     assert vacancy[Attr.POSITION.attr_id] == 'Python Developer (Embedded / Computer Vision)'
     assert vacancy[Attr.URL.attr_id] == SHORT_URL
     assert vacancy[Attr.EXPERIENCE.attr_id] == 2
@@ -59,7 +61,9 @@ def test_old_format(sample: Callable[[str], str]) -> None:
     A vacancy card of the format used up to 24.01.2025
     Карточка вакансии в формате до 24.01.2025
     """
-    [vacancy] = EmailVacancyParserVer0().parse(html=sample('email_vacancy_v0.html'))
+    vacancies = EmailVacancyParserVer0().parse(html=sample('email_vacancy_v0.html'))
+    assert len(vacancies) == 1
+    vacancy = vacancies[0]
     assert vacancy[Attr.POSITION.attr_id] == 'Senior Python Engineer'
     assert vacancy[Attr.COMPANY.attr_id] == 'Adaptiq'
     assert vacancy[Attr.URL.attr_id] == SHORT_URL
@@ -104,7 +108,9 @@ def test_relative_salary_mark_is_not_an_error(sample: Callable[[str], str]) -> N
     The salary level mark is not a salary, so there is nothing to report
     Отметка уровня зарплаты - не зарплата, поэтому сообщать не о чем
     """
-    [vacancy] = EmailVacancyParserVer1().parse(html=sample('email_vacancy_v1.html'))
+    vacancies = EmailVacancyParserVer1().parse(html=sample('email_vacancy_v1.html'))
+    assert len(vacancies) == 1
+    vacancy = vacancies[0]
     assert vacancy['message_parsing_error'] is None
 
 

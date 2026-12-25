@@ -98,13 +98,17 @@ def test_email_stage(db: DatabaseHandler, sample: Callable[[str], str], monkeypa
     assert [page.url for page in vacancy.vacancy_web] == ['https://djinni.co/jobs/100001']
 
 
-class FakeSession:  # pylint: disable=too-few-public-methods
+class FakeSession:
     """
     HTTP session that answers with a prepared status and body, or raises an error
     HTTP-сессия, которая отвечает заданными статусом и телом или бросает ошибку
     """
 
     def __init__(self, status: int = 200, body: str = '', error: Exception | None = None) -> None:
+        """
+        Remember the prepared answer
+        Запоминает заготовленный ответ
+        """
         self.status, self.body, self.error = status, body, error
 
     def get(self, _url: str, **_kwargs: Any) -> Any:
@@ -123,11 +127,19 @@ class FakeSession:  # pylint: disable=too-few-public-methods
             body = session.body
 
             async def __aenter__(self) -> 'Response':
+                """
+                Return the response or raise the error
+                Возвращает ответ или бросает ошибку
+                """
                 if session.error:
                     raise session.error
                 return self
 
             async def __aexit__(self, *args: object) -> None:
+                """
+                Nothing to close
+                Закрывать нечего
+                """
                 return None
 
             async def text(self) -> str:
@@ -151,7 +163,7 @@ def test_fetch_html(session: FakeSession, status: int, text: str) -> None:
     A page, an error status, a timeout and a client error
     Страница, ошибочный статус, таймаут и ошибка клиента
     """
-    result = asyncio.run(app.fetch_html(session, 'u'))
+    result = asyncio.run(app.fetch_html(cast(Any, session), 'u'))
     assert result['status'] == status
     assert text in result['html']
 
@@ -163,6 +175,10 @@ def test_fetching_marks_a_block(db: DatabaseHandler, monkeypatch: pytest.MonkeyP
     """
 
     async def fake_fetch_all(urls: list[str]) -> list[dict]:
+        """
+        Every address is blocked
+        Все адреса заблокированы
+        """
         return [{'url': url, 'status': 200, 'html': 'Your IP address has been blocked'} for url in urls]
 
     monkeypatch.setattr(app, 'fetch_all', fake_fetch_all)

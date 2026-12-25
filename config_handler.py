@@ -1,20 +1,6 @@
 """
-Configuration handler module
-Модуль обработчика конфигурации
-
-Selector: model for describing HTML selectors
-Repls: model for describing replacement and removal patterns
-TgMessagesSigns: signatures for parsing Telegram messages
-TgVacancyTextSigns: signatures for parsing Telegram vacancy messages
-TgStatisticTextSigns: signatures for parsing Telegram statistics messages
-EmailMessagesSigns: signatures for parsing E-mail messages
-EmailVacancySelVer0: HTML selectors for parsing E-mail vacancy messages version 0
-EmailVacancySelVer1: HTML selectors for parsing E-mail vacancy messages version 1
-EmailVacancyRepls: replacement patterns for parsing E-mail vacancy messages
-WebVacancySel: HTML selectors for parsing Web vacancy content
-WebVacancyRepls: replacement patterns for parsing Web vacancy content
-RegexPatterns: regular expression patterns for extracting text information
-Config: the root configuration class
+Loading and validation of the parsing settings from the TOML file
+Загрузка и проверка настроек разбора из TOML-файла
 """
 
 import tomllib
@@ -195,10 +181,12 @@ class Config(BaseModel):
 
 def load_config() -> Config:
     """
-    Loads the configuration from a TOML file and returns a Config object.
-    Загружает конфигурацию из TOML файла и возвращает объект Config.
-        Returns:
-    Config: The configuration object.
+    Load the configuration and substitute the numeric pattern into the salary patterns
+    Загружает конфигурацию и подставляет числовой шаблон в шаблоны зарплаты
+
+    Raises:
+        FileNotFoundError: If there is no configuration file
+        SystemExit: If the configuration does not pass validation
     """
     config_path = GlobalConst.parse_config_file
     if not config_path.exists():

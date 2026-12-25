@@ -50,7 +50,9 @@ def test_vacancy(sample: Callable[[str], str]) -> None:
     All parameters of a vacancy are extracted from the message
     Из сообщения извлекаются все параметры вакансии
     """
-    [vacancy] = TgVacancyParser().parse(text=sample('tg_vacancy.txt'))
+    vacancies = TgVacancyParser().parse(text=sample('tg_vacancy.txt'))
+    assert len(vacancies) == 1
+    vacancy = vacancies[0]
     assert vacancy[Attr.POSITION.attr_id] == 'Middle Backend Engineer'
     assert vacancy[Attr.COMPANY.attr_id] == 'Playsource'
     assert vacancy[Attr.LOCATION.attr_id] == 'Ukraine (Lviv)'

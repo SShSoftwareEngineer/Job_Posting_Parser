@@ -48,6 +48,7 @@ SQLite (SQLAlchemy). Консольное приложение для одног
 - Тестовые данные можно брать из настоящих вакансий; ссылки отслеживания и отписки заменять выдуманными.
 - Тесты - pytest, Telegram, IMAP и HTTP заменяются заглушками Запуск: `poetry run pytest`.
   Известные ошибки помечены `xfail(strict=True)`: после исправления пометку снять.
+- Проверки: `poetry run pylint --recursive=y .` и `poetry run mypy`. Подавления - только вынужденные.
 - Комментарии и docstring двуязычные (EN / RU), правила - `docs/docstring-style.md`. Стиль PEP 8, длина строки 120.
 - Факты для README и описаний берутся из `Notes/job-posting-parser-card.md` (появится на этапе 4), оформление - по
   `Notes/project-presentation-standard.md`. Ничего не приписывать.

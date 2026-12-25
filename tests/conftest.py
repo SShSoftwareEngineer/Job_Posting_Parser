@@ -45,6 +45,10 @@ def fixture_sample() -> Callable[[str], str]:
     """
 
     def load(name: str) -> str:
+        """
+        Read a sample file
+        Читает файл-образец
+        """
         text = (FIXTURES / name).read_text(encoding='utf-8')
         for placeholder in ('{{job_link}}', '{{more_link}}', '{{logo_link}}'):
             text = text.replace(placeholder, make_tracking_link(JOB_URL))
