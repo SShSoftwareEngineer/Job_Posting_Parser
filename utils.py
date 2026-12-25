@@ -3,10 +3,39 @@ Helpers for converting dates, numbers and HTML text
 Вспомогательные преобразования дат, чисел и HTML-текста
 """
 
+import hashlib
+import html
+import json
 import re
 from datetime import datetime
 
 from dateutil.parser import parse
+
+
+def normalize_vacancy_url(url: str | None) -> str | None:
+    """
+    Bring the address of a vacancy to the form https://djinni.co/jobs/<number>, without the title and parameters
+    Приводит адрес вакансии к виду https://djinni.co/jobs/<номер>, без названия и параметров
+
+    Returns:
+        The address, or None if it is not the address of a vacancy on djinni.co
+    """
+    matching = re.match(r'https?://(?:www\.)?djinni\.co/jobs/(\d+)(?=$|[-/?#])', url or '')
+    return f'https://djinni.co/jobs/{matching.group(1)}' if matching else None
+
+
+def vacancy_hash(date: datetime, message_key: int | None, data_number: int) -> str:
+    """
+    Identifier of a vacancy: the date and the number of its message and its place in the message
+    Идентификатор вакансии: дата и номер сообщения и место вакансии в нем
+
+    Args:
+        message_key: Telegram message ID or email UID
+        data_number: Number of the vacancy in the message, from 0
+        date: Date of the message
+    """
+    key = json.dumps([date.strftime('%d/%m/%Y %H:%M:%S'), message_key, data_number], ensure_ascii=False)
+    return hashlib.md5(key.encode('utf-8')).hexdigest()
 
 
 def parse_date_string(date_str: str) -> datetime | None:
@@ -74,7 +103,9 @@ def html_to_text(html_str: str) -> str:
     # Removing extra spaces in lines
     # Удаляем лишние пробелы в строках
     text = re.sub(r' +', ' ', text).strip()
-    return text
+    # Entities are replaced after the tags, so that "&lt;b&gt;" stays a text
+    # Сущности заменяются после тегов, чтобы "&lt;b&gt;" остался текстом
+    return html.unescape(text)
 
 
 if __name__ == '__main__':

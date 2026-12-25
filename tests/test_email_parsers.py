@@ -10,7 +10,8 @@ import pytest
 
 from conftest import JOB_URL, make_tracking_link
 from configs.config import MessageTypes, VacancyAttrs as Attr
-from parsers import EmailRawParser, EmailVacancyParserVer0, EmailVacancyParserVer1, get_real_url, get_salary
+from parsers import (EmailRawParser, EmailVacancyParserVer0, EmailVacancyParserVer1, clean_email_html,
+                     clean_email_text, get_real_url, get_salary)
 
 # The parsers cut the address after the number of the vacancy / Парсеры обрезают адрес после номера вакансии
 SHORT_URL = 'https://djinni.co/jobs/100001'
@@ -82,7 +83,7 @@ def test_real_url_from_tracking_link() -> None:
 
 
 @pytest.mark.parametrize('text, expected', [('$2000-3000', (2000, 3000)), ('$2500', (2500, 2500)),
-                                            ('', (None, None))])
+                                            ('', (None, None)), ('$$', (None, None))])
 def test_salary(text: str, expected: tuple) -> None:
     """
     A salary range and a single amount
@@ -91,7 +92,6 @@ def test_salary(text: str, expected: tuple) -> None:
     assert get_salary(text) == expected
 
 
-@pytest.mark.xfail(strict=True, reason='Stage 3: these ways of writing a salary are misread')
 @pytest.mark.parametrize('text, expected', [('$1000-$2000', (1000, 2000)), ('$1000–2000', (1000, 2000)),
                                             ('$3,000', (3000, 3000))])
 def test_salary_other_spellings(text: str, expected: tuple) -> None:
@@ -102,7 +102,6 @@ def test_salary_other_spellings(text: str, expected: tuple) -> None:
     assert get_salary(text) == expected
 
 
-@pytest.mark.xfail(strict=True, reason='Stage 3: a relative salary mark "$$" is reported as a lost salary')
 def test_relative_salary_mark_is_not_an_error(sample: Callable[[str], str]) -> None:
     """
     The salary level mark is not a salary, so there is nothing to report
@@ -114,7 +113,6 @@ def test_relative_salary_mark_is_not_an_error(sample: Callable[[str], str]) -> N
     assert vacancy['message_parsing_error'] is None
 
 
-@pytest.mark.xfail(strict=True, reason='Stage 3: IndexError when a card has fewer than four details')
 def test_new_format_with_few_details() -> None:
     """
     A card with only the experience is parsed
@@ -123,7 +121,6 @@ def test_new_format_with_few_details() -> None:
     EmailVacancyParserVer1().parse(html=CARD_V1.format('2 years of experience'))
 
 
-@pytest.mark.xfail(strict=True, reason='Stage 3: KeyError when a card says only that the company is a product one')
 def test_old_format_product_only() -> None:
     """
     A card without a location and experience is parsed
@@ -132,7 +129,6 @@ def test_old_format_product_only() -> None:
     EmailVacancyParserVer0().parse(html=CARD_V0.format('Український продукт'))
 
 
-@pytest.mark.xfail(strict=True, reason='Stage 3: an undecoded tracking link and a foreign address are kept')
 @pytest.mark.parametrize('link', ['https://mandrillapp.com/track/click/1/djinni.co?p=broken',
                                   make_tracking_link('http://127.0.0.1:8080/admin')])
 def test_unsafe_link_is_dropped(link: str) -> None:
@@ -141,3 +137,43 @@ def test_unsafe_link_is_dropped(link: str) -> None:
     Сохраняются только адреса djinni.co
     """
     assert get_real_url(link) is None
+
+
+@pytest.mark.parametrize('name, parser', [('email_vacancy_v0.html', EmailVacancyParserVer0()),
+                                          ('email_vacancy_v1.html', EmailVacancyParserVer1())])
+def test_cleaning_keeps_the_parsing_result(sample: Callable[[str], str], name: str,
+                                           parser: EmailVacancyParserVer0 | EmailVacancyParserVer1) -> None:
+    """
+    A cleaned letter is parsed the same way and has no tracking links
+    Очищенное письмо разбирается так же и не содержит ссылок отслеживания
+    """
+    html = sample(name)
+    cleaned = clean_email_html(html)
+    assert parser.parse(html=cleaned) == parser.parse(html=html)
+    assert 'mandrillapp' not in cleaned
+
+
+@pytest.mark.parametrize('card', [
+    '<div class="card">{}</div>',
+    '<table><tr><td style="padding-bottom:24px;box-sizing:border-box">{}</td></tr></table>',
+])
+def test_cleaning_removes_the_rest_of_a_letter(card: str) -> None:
+    """
+    Unsubscribe links, pixels and everything around the cards are removed
+    Ссылки отписки, пиксели и все вокруг карточек удаляется
+    """
+    unsubscribe = make_tracking_link('https://djinni.co/unsubscribe?token=secret')
+    html = (f'<p>Hello, Name</p>{card.format(f"<a href={make_tracking_link(JOB_URL)!r}>Dev</a>")}'
+            f'<a href="{unsubscribe}">Unsubscribe</a><img src="https://example.com/pixel">')
+    cleaned = clean_email_html(html)
+    assert f'href="{SHORT_URL}"' in cleaned and 'Dev' in cleaned
+    assert not any(part in cleaned for part in ('Hello', 'Unsubscribe', 'pixel', 'mandrillapp'))
+
+
+def test_cleaning_text_links() -> None:
+    """
+    Only vacancy addresses are left in the plain text
+    В обычном тексте остаются только адреса вакансий
+    """
+    text = f'Job: {JOB_URL}?utm=1\nStop: https://djinni.co/unsubscribe?token=secret'
+    assert clean_email_text(text) == f'Job: {SHORT_URL}\nStop: '

@@ -25,7 +25,5 @@ jobs:
       - run: poetry run pytest
       - run: poetry run pylint --recursive=y .
         if: ${{ !cancelled() }}
-      # Known errors are fixed at stage 3 of ROADMAP.md, then `continue-on-error` is removed
       - run: poetry run mypy
         if: ${{ !cancelled() }}
-        continue-on-error: true

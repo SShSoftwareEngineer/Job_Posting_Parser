@@ -51,13 +51,13 @@ candidates_per_week = ["Кандидатів", "Кандидатов", "Candidat
 # Одиночные кавычки в TOML файле лучше применять только для регулярных выражений, это аналог r-строк в Python
 [regex_patterns]
 # URL вакансии на сайте Djinni
-url = 'https?:\/\/djinni.co\/.*'
+url = 'https?://(?:www\.)?djinni\.co/jobs/\d+[^\s)]*'
 # Числовой шаблон
 numeric = '([-+]?(?:\d*[.,]\d+|\d+))'
 # Числовой шаблон для зарплаты
 salary = '\$?{numeric_pattern}'
 # Числовой шаблон для диапазона зарплаты
-salary_range = '\$?{numeric_pattern}-{numeric_pattern}'
+salary_range = '\$?{numeric_pattern}\s?[-–—]\s?\$?{numeric_pattern}'
 
 
 # Селекторы для распознавания типов Email сообщений, class EmailMessagesSigns
@@ -128,9 +128,13 @@ remove = ["Subscription:", "Подписка:", "Підписка:"]
 # Селекторы для определения параметров вакансии из объявления на сайте, class WebVacancySel
 [web_vacancy_sel]
 # Селектор позиции
-position_selector = "h1 span"
+position_selector = "h1"
+# Элементы внутри заголовка, не относящиеся к позиции: пометки и зарплата
+position_extra_selector = "span.badge, span.text-success"
 # Селектор названия компании
-company_selector = "div.fs-5 div.col"
+company_selector = 'a.text-secondary[href*="/jobs/company-"], div.fs-5 div.col a.text-reset'
+# Название компании из заголовка окна, если на странице нет блока компании. Перед шаблоном стоит позиция
+title_company_pattern = ' (?:в|at|у) (.+) – Djinni$'
 # Селектор описания вакансии
 job_desc_selector = { tag = "div", attr_name = "class", attr_value = ["job-post__description"] }
 # Селектор URL

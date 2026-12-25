@@ -121,7 +121,9 @@ class WebVacancySel(BaseModel):
     Модель для описания HTML селекторов в Web содержимом вакансий
     """
     position_selector: str
+    position_extra_selector: str
     company_selector: str
+    title_company_pattern: str
     job_desc_selector: Selector
     url_selector: Selector
     main_tech_selector: str

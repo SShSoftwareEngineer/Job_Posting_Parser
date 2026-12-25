@@ -4,25 +4,116 @@ Main script for receiving, processing and saving job posting messages from Teleg
 """
 
 import asyncio
-import hashlib
 import http
-import json
+import sys
+import urllib.parse
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 import aiohttp
 from imapclient import IMAPClient
 from sqlalchemy import select, func, or_, and_
+from sqlalchemy.exc import SQLAlchemyError
 from dotenv import dotenv_values
 from telethon import TelegramClient
 from tqdm import tqdm
 from configs.config import GlobalConst, MessageSources, MessageTypes, VacancyAttrs
-from database_handler import db_handler, RawMessage, Statistic, Service, VacancyWeb, Vacancy, VacancyData
+from database_handler import db_handler, RawMessage, Statistic, Service, VacancyWeb, Vacancy, VacancyData, \
+    VacancyDataLink
 import telegram_handler as tg_handler
 from email_handler import get_email_list, init_imap_client
-from parsers import TgRawParser, TgVacancyParser, TgStatisticParser, EmailRawParser, EmailVacancyParserVer0, \
-    EmailVacancyParserVer1, WebVacancyParser
+from parsers import TgRawParser, TgVacancyParser, TgStatisticParser, EmailRawParser, WebVacancyParser, \
+    email_vacancy_parser
+from utils import normalize_vacancy_url, vacancy_hash
+
+
+@contextmanager
+def isolated(label: str, messages_counter: Counter) -> Iterator[Counter]:
+    """
+    Process one item in a savepoint: a failure is printed and counted, the other items are kept
+    Обрабатывает один элемент в точке сохранения: сбой выводится и считается, остальные элементы сохраняются
+
+    Args:
+        label: What is processed, for the error message
+        messages_counter: Counters of the report
+    Yields:
+        Counter of the item, added to the report only on success
+    """
+
+    item_counter: Counter[str] = Counter()
+    try:
+        with db_handler.session.begin_nested():
+            yield item_counter
+    except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError, SQLAlchemyError) as err:
+        print(f'\n{label}: {type(err).__name__}: {str(err)[:200]}')
+        messages_counter.update({'ERRORS': 1})
+    else:
+        messages_counter.update(item_counter)
+
+
+def save_attributes(vacancy: Vacancy, attributes: dict, source: MessageSources) -> None:
+    """
+    Save the attributes of a vacancy and link them to it, the empty ones are skipped.
+    The values of the site replace the previous values of the same attributes from the site
+    Сохраняет атрибуты вакансии и связывает их с ней, пустые пропускаются.
+    Значения с сайта заменяют прежние значения тех же атрибутов с сайта
+
+    Args:
+        attributes: Values by attribute ID
+        source: Where the values were found
+        vacancy: Vacancy the values belong to
+    """
+
+    linked = {link.data: link for link in vacancy.data_links}
+    found: dict[VacancyData, int] = {}
+    for attr_id, attr_value in attributes.items():
+        if attr_value is None:
+            continue
+        # Creating or finding a attribute vacancy object / Создаем или получаем объекты аттрибутов вакансии
+        db_attr, _added = db_handler.upsert_record(VacancyData, {'attr_name_id': attr_id, 'attr_value': attr_value}, {})
+        found[db_attr] = attr_id
+        if db_attr not in linked:
+            vacancy.data_links.append(VacancyDataLink(data=db_attr, source_id=source.value))
+    if source == MessageSources.WEB:
+        for db_attr, link in linked.items():
+            if link.source_id == source.value and db_attr not in found and db_attr.attr_name_id in found.values():
+                vacancy.data_links.remove(link)
+
+
+def save_vacancy(db_raw_message: RawMessage, data_hash: str, parsing_data: dict, source: MessageSources,
+                 item_counter: Counter) -> None:
+    """
+    Save one vacancy of a message with its attributes and the link to its page
+    Сохраняет одну вакансию из сообщения с атрибутами и ссылкой на страницу
+
+    Args:
+        data_hash: Identifier of the vacancy
+        db_raw_message: Message the vacancy is taken from
+        item_counter: Counters of the message
+        parsing_data: Parsed values by attribute ID and 'message_parsing_error', changed by the function
+        source: Telegram or email
+    """
+
+    prefix = 'TG' if source == MessageSources.TELEGRAM else source.name
+    url = parsing_data.pop(VacancyAttrs.URL.attr_id, None)
+    # Creating or finding a job vacancy object / Создаем или получаем объект вакансии
+    db_vacancy, added = db_handler.upsert_record(
+        Vacancy, {'data_hash': data_hash}, {'message_parsing_error': parsing_data.pop('message_parsing_error', None)})
+    # Updating the vacancy messages counter / Обновляем счетчик сообщений с вакансиями
+    item_counter.update({f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
+    db_raw_message.vacancy.append(db_vacancy)
+    if url:
+        page_added = False
+        if db_vacancy.vacancy_web is None:
+            db_vacancy.vacancy_web, page_added = db_handler.get_page(url)
+            # A new publication of a known address: the page is requested again, the saved one is kept
+            # Новая публикация известного адреса: страница запрашивается снова, сохраненная остается
+            if not page_added:
+                db_vacancy.vacancy_web.status_code = None
+        item_counter.update({f'{prefix}_URL {'added' if page_added else 'updated'}': 1})
+    save_attributes(db_vacancy, parsing_data, source)
 
 
 def telegram_messages_processing(  # pylint: disable=too-many-locals
@@ -54,72 +145,49 @@ def telegram_messages_processing(  # pylint: disable=too-many-locals
     # Processing the received list of messages / Обрабатываем полученный список сообщений
     desc = 'Processing Telegram messages'
     for message in tqdm(tg_messages, total=len(tg_messages), desc=desc, ncols=80 + len(desc)):
-        # Parsing the raw Telegram message / Парсим исходное сообщение Telegram
-        parsing_data = TgRawParser().parse(message=message)
-        # Saving the raw message to the database / Сохраняем исходное сообщение в базе данных
-        filter_fields = {'message_id': parsing_data['message_id']}
-        # Removing unnecessary fields from parsing data / Убираем из данных парсинга ненужные поля
-        del parsing_data['message_id']
-        db_raw_message, added = db_handler.upsert_record(RawMessage, filter_fields, parsing_data)
-        # Updating the message types counter / Обновляем счетчик типов сообщений
-        messages_counter.update({f'TG_RAW {'added' if added else 'updated'}': 1})
-        # Processing the message based on its type / Обрабатываем сообщения в зависимости от их типа
-        match db_raw_message.message_type.name:
-            case MessageTypes.TG_VACANCY.name:
-                # Parsing the vacancy message / Парсим сообщение с вакансией
-                parsing_data_list = TgVacancyParser().parse(text=db_raw_message.text)
-                for data_number, parsing_data in enumerate(parsing_data_list):
-                    # Creating or finding a job vacancy object on the site
-                    # Создаем или получаем экземпляр объявления о вакансии на сайте
-                    db_vacancy_web, added = db_handler.upsert_record(VacancyWeb,
-                                                                     {'url': parsing_data.get(
-                                                                         VacancyAttrs.URL.attr_id)}, {})
-                    del parsing_data[VacancyAttrs.URL.attr_id]
-                    # Updating the message URL's counter / Обновляем счетчик URL сообщений
-                    messages_counter.update({f'TG_URL {'added' if added else 'updated'}': 1})
-                    # Getting the hash value of the vacancy data to check for duplicates
-                    # Получаем хэш параметров вакансии для проверки на дубликаты
-                    json_str = json.dumps([db_raw_message.date.strftime('%d/%m/%Y %H:%M:%S'),
-                                           db_raw_message.message_id, data_number], ensure_ascii=False)
-                    hash_value = hashlib.md5(json_str.encode('utf-8')).hexdigest()
-                    # Creating or finding a job vacancy object / Создаем или получаем объект вакансии
-                    db_vacancy, added = db_handler.upsert_record(Vacancy, {'data_hash': hash_value},
-                                                                 {'message_parsing_error': parsing_data.get(
-                                                                     'message_parsing_error')})
-                    del parsing_data['message_parsing_error']
-                    # Updating the vacancy messages counter / Обновляем счетчик сообщений с вакансиями
-                    messages_counter.update(
-                        {f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
-                    # Adding job connections / Добавляем связи вакансии
-                    db_vacancy.vacancy_web.append(db_vacancy_web)
-                    db_raw_message.vacancy.append(db_vacancy)
-                    for attr_id, attr_value in parsing_data.items():
-                        # Creating or finding a attribute vacancy object
-                        # Создаем или получаем объекты аттрибутов вакансии
-                        db_attr, added = db_handler.upsert_record(VacancyData,
-                                                                  {'attr_name_id': attr_id, 'attr_value': attr_value},
-                                                                  {'attr_source_id': MessageSources.TELEGRAM.value})
-                        if db_attr not in db_vacancy.vacancy_data:
-                            db_vacancy.vacancy_data.append(db_attr)
+        # The raw message is kept even if its content cannot be processed
+        # Исходное сообщение сохраняется, даже если его содержимое не удалось обработать
+        label, db_raw_message = f'Telegram message {message.id}', None
+        with isolated(label, messages_counter) as item_counter:
+            # Parsing the raw Telegram message / Парсим исходное сообщение Telegram
+            parsing_data = TgRawParser().parse(message=message)
+            # Saving the raw message to the database / Сохраняем исходное сообщение в базе данных
+            filter_fields = {'message_id': parsing_data['message_id']}
+            # Removing unnecessary fields from parsing data / Убираем из данных парсинга ненужные поля
+            del parsing_data['message_id']
+            db_raw_message, added = db_handler.upsert_record(RawMessage, filter_fields, parsing_data)
+            # Updating the message types counter / Обновляем счетчик типов сообщений
+            item_counter.update({f'TG_RAW {'added' if added else 'updated'}': 1})
+        if db_raw_message is None:
+            continue
+        with isolated(label, messages_counter) as item_counter:
+            # Processing the message based on its type / Обрабатываем сообщения в зависимости от их типа
+            match db_raw_message.message_type.name:
+                case MessageTypes.TG_VACANCY.name:
+                    # Parsing the vacancy message / Парсим сообщение с вакансией
+                    parsing_data_list = TgVacancyParser().parse(text=db_raw_message.text)
+                    for data_number, parsing_data in enumerate(parsing_data_list):
+                        data_hash = vacancy_hash(db_raw_message.date, db_raw_message.message_id, data_number)
+                        save_vacancy(db_raw_message, data_hash, parsing_data, MessageSources.TELEGRAM, item_counter)
 
-            case MessageTypes.TG_STATISTIC.name:
-                # Parsing the statistic message / Парсим сообщение со статистикой
-                parsing_data = TgStatisticParser().parse(text=db_raw_message.text)
-                # Adding a link to the raw message
-                # Добавляем связь с исходным сообщением
-                parsing_data.update({'raw_message': db_raw_message})
-                # Saving the statistic message to the database / Сохраняем сообщение со статистикой в базу данных
-                _db_statistic, added = db_handler.upsert_record(Statistic, {'raw_message_id': db_raw_message.id},
-                                                                parsing_data)
-                # Обновляем счетчик типов сообщений / Updating the message types counter
-                messages_counter.update({f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
-            case MessageTypes.TG_SERVICE.name:
-                # Saving the service message to the database / Сохраняем сервисное сообщение в базу данных
-                _db_service, added = db_handler.upsert_record(Service, {'raw_message_id': db_raw_message.id},
-                                                              {'text': db_raw_message.text,
-                                                               'raw_message': db_raw_message})
-                # Обновляем счетчик типов сообщений / Updating the message types counter
-                messages_counter.update({f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
+                case MessageTypes.TG_STATISTIC.name:
+                    # Parsing the statistic message / Парсим сообщение со статистикой
+                    parsing_data = TgStatisticParser().parse(text=db_raw_message.text)
+                    # Adding a link to the raw message
+                    # Добавляем связь с исходным сообщением
+                    parsing_data.update({'raw_message': db_raw_message})
+                    # Saving the statistic message to the database / Сохраняем сообщение со статистикой в базу данных
+                    _db_statistic, added = db_handler.upsert_record(Statistic, {'raw_message_id': db_raw_message.id},
+                                                                    parsing_data)
+                    # Обновляем счетчик типов сообщений / Updating the message types counter
+                    item_counter.update({f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
+                case MessageTypes.TG_SERVICE.name:
+                    # Saving the service message to the database / Сохраняем сервисное сообщение в базу данных
+                    _db_service, added = db_handler.upsert_record(Service, {'raw_message_id': db_raw_message.id},
+                                                                  {'text': db_raw_message.text,
+                                                                   'raw_message': db_raw_message})
+                    # Обновляем счетчик типов сообщений / Updating the message types counter
+                    item_counter.update({f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
     return messages_counter
 
 
@@ -154,66 +222,59 @@ def email_messages_processing(  # pylint: disable=too-many-locals
     # Processing the received list of messages / Обрабатываем полученный список сообщений
     desc = 'Processing Email messages'
     for email_uid, message in tqdm(email_messages.items(), desc=desc, ncols=80 + len(desc)):
-        # Parsing the raw Email message / Парсим исходное Email сообщение
-        raw_parsing_data = EmailRawParser().parse(email_uid=email_uid, email_body=message)
-        # Saving the raw message to the database / Сохраняем исходное сообщение в базе данных
-        filter_fields = {'email_uid': raw_parsing_data['email_uid']}
-        # Removing unnecessary fields from parsing data / Убираем из данных парсинга ненужные поля
-        keys_to_delete = ['email_uid', 'from', 'subject', 'attachments']
-        for key in keys_to_delete:
-            raw_parsing_data.pop(key, None)
-        db_raw_message, added = db_handler.upsert_record(RawMessage, filter_fields, raw_parsing_data)
-        # Обновляем счетчик типов сообщений / Updating the message types counter
-        messages_counter.update({f'EMAIL_RAW {'added' if added else 'updated'}': 1})
-        # Processing the message based on its type / Обрабатываем сообщения в зависимости от их типа
-        match db_raw_message.message_type.name:
-            case MessageTypes.EMAIL_VACANCY.name:
-                # Parsing the vacancy message / Парсим сообщение с вакансией
-                # Until January 24, 2025, old email format / До 24.01.2025 старый формат Email сообщений
-                parsing_data_list = []
-                if db_raw_message.date <= datetime(2025, 1, 24).astimezone():
-                    parsing_data_list = EmailVacancyParserVer0().parse(html=db_raw_message.html)
-                # From January 24, 2025, a new format for email messages / С 24.01.2025 новый формат Email сообщений
-                if db_raw_message.date > datetime(2025, 1, 24).astimezone():
-                    parsing_data_list = EmailVacancyParserVer1().parse(html=db_raw_message.html)
-                for data_number, parsing_data in enumerate(parsing_data_list):
-                    # Creating or finding a job vacancy object on the site
-                    # Создаем или получаем объект объявления о вакансии на сайте
-                    db_vacancy_web, added = db_handler.upsert_record(VacancyWeb, {'url': parsing_data.get(
-                        VacancyAttrs.URL.attr_id)}, {})
-                    # If vacancy is updated, reset HTML of the vacancy on website for subsequent re-request and analysis
-                    # Если вакансия обновлена, обнуляем HTML вакансии на сайте для последующего перезапроса и разбора
-                    if not added:
-                        db_vacancy_web.raw_html = None
-                        db_vacancy_web.status_code = None
-                    del parsing_data[VacancyAttrs.URL.attr_id]
-                    # Updating the message URL's counter / Обновляем счетчик URL сообщений
-                    messages_counter.update({f'EMAIL_URL {'added' if added else 'updated'}': 1})
-                    # Getting the hash value of the vacancy data to check for duplicates
-                    # Получаем хэш параметров вакансии для проверки на дубликаты
-                    json_str = json.dumps([db_raw_message.date.strftime('%d/%m/%Y %H:%M:%S'),
-                                           db_raw_message.email_uid, data_number], ensure_ascii=False)
-                    hash_value = hashlib.md5(json_str.encode('utf-8')).hexdigest()
-                    # Creating or finding a job vacancy object / Создаем или получаем объект вакансии
-                    db_vacancy, added = db_handler.upsert_record(Vacancy, {'data_hash': hash_value},
-                                                                 {'message_parsing_error': parsing_data.get(
-                                                                     'message_parsing_error')})
-                    del parsing_data['message_parsing_error']
-                    # Updating the vacancy messages counter / Обновляем счетчик сообщений с вакансиями
-                    messages_counter.update(
-                        {f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
-                    # Adding job connections / Добавляем связи вакансии
-                    db_vacancy.vacancy_web.append(db_vacancy_web)
-                    db_raw_message.vacancy.append(db_vacancy)
-                    for attr_id, attr_value in parsing_data.items():
-                        # Creating or finding a attribute vacancy object
-                        # Создаем или получаем объекты аттрибутов вакансии
-                        db_attr, added = db_handler.upsert_record(VacancyData,
-                                                                  {'attr_name_id': attr_id, 'attr_value': attr_value},
-                                                                  {'attr_source_id': MessageSources.EMAIL.value})
-                        if db_attr not in db_vacancy.vacancy_data:
-                            db_vacancy.vacancy_data.append(db_attr)
+        # The raw message is kept even if its content cannot be processed
+        # Исходное сообщение сохраняется, даже если его содержимое не удалось обработать
+        label, db_raw_message = f'Email UID {email_uid}', None
+        with isolated(label, messages_counter) as item_counter:
+            # Parsing the raw Email message / Парсим исходное Email сообщение
+            raw_parsing_data = EmailRawParser().parse(email_uid=email_uid, email_body=message)
+            # Saving the raw message to the database / Сохраняем исходное сообщение в базе данных
+            filter_fields = {'email_uid': raw_parsing_data['email_uid']}
+            # Removing unnecessary fields from parsing data / Убираем из данных парсинга ненужные поля
+            keys_to_delete = ['email_uid', 'from', 'subject', 'attachments']
+            for key in keys_to_delete:
+                raw_parsing_data.pop(key, None)
+            db_raw_message, added = db_handler.upsert_record(RawMessage, filter_fields, raw_parsing_data)
+            # Обновляем счетчик типов сообщений / Updating the message types counter
+            item_counter.update({f'EMAIL_RAW {'added' if added else 'updated'}': 1})
+        if db_raw_message is None:
+            continue
+        with isolated(label, messages_counter) as item_counter:
+            # Processing the message based on its type / Обрабатываем сообщения в зависимости от их типа
+            match db_raw_message.message_type.name:
+                case MessageTypes.EMAIL_VACANCY.name:
+                    # Parsing the vacancy message / Парсим сообщение с вакансией
+                    # The format depends on the date of the letter / Формат зависит от даты письма
+                    parsing_data_list = email_vacancy_parser(db_raw_message.date).parse(html=db_raw_message.html)
+                    for data_number, parsing_data in enumerate(parsing_data_list):
+                        data_hash = vacancy_hash(db_raw_message.date, db_raw_message.email_uid, data_number)
+                        save_vacancy(db_raw_message, data_hash, parsing_data, MessageSources.EMAIL, item_counter)
     return messages_counter
+
+
+async def request_page(session: aiohttp.ClientSession, url: str) -> tuple[int, str]:
+    """
+    Request a page, following only the redirects that stay on the same vacancy
+    Запрашивает страницу, переходя только по перенаправлениям в пределах той же вакансии
+
+    Returns:
+        The status and the page, or the description of the failure
+    """
+
+    address, status = url, 0
+    for _ in range(GlobalConst.max_redirects + 1):
+        async with session.get(address, timeout=aiohttp.ClientTimeout(total=GlobalConst.timeout_seconds),
+                               allow_redirects=False) as response:
+            status = response.status
+            if status == http.HTTPStatus.OK:
+                return status, (await response.text()).strip()
+            if not 300 <= status < 400:
+                return status, f'Error for URL {url}: {status}'
+            address = urllib.parse.urljoin(address, response.headers.get('Location', ''))
+        vacancy_url = normalize_vacancy_url(address)
+        if not address.startswith('https://') or vacancy_url is None or vacancy_url != normalize_vacancy_url(url):
+            break
+    return status, f'Error for URL {url}: redirected away from the vacancy'
 
 
 async def fetch_html(session: aiohttp.ClientSession, url: str) -> dict:
@@ -227,12 +288,8 @@ async def fetch_html(session: aiohttp.ClientSession, url: str) -> dict:
 
     result: dict[str, Any] = {'url': url}
     try:
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=GlobalConst.timeout_seconds)) as response:
-            if response.status == http.HTTPStatus.OK:
-                html_content = await response.text()
-                result.update({'status': response.status, 'html': html_content.strip()})
-            else:
-                result.update({'status': response.status, 'html': f'Error for URL {url}: {response.status}'})
+        status, html_content = await request_page(session, url)
+        result.update({'status': status, 'html': html_content})
     except (aiohttp.ClientConnectorError, aiohttp.ServerTimeoutError, asyncio.TimeoutError) as e:
         result.update({'status': 0, 'html': f'Connection error/timeout: {type(e).__name__}'})
     except aiohttp.ClientError as e:
@@ -269,6 +326,51 @@ async def fetch_all(urls: Sequence[str],
         return await asyncio.gather(*tasks)
 
 
+def describes_other_vacancy(saved_html: str, received_html: str) -> bool:
+    """
+    Whether the position or the company of a received page differ from the saved one
+    Отличаются ли позиция или компания на полученной странице от сохраненной
+    """
+
+    saved, received = (WebVacancyParser().parse(html=page) for page in (saved_html, received_html))
+    return any(str(saved.get(attr.attr_id, '')).casefold() != str(received.get(attr.attr_id, '')).casefold()
+               for attr in (VacancyAttrs.POSITION, VacancyAttrs.COMPANY))
+
+
+def save_page(url: str, status: int, html: str, item_counter: Counter) -> None:
+    """
+    Save the answer to a page request. A saved page is replaced only by a page of the same vacancy;
+    if the address shows another one, a new version is created for the publications not parsed yet
+    Сохраняет ответ на запрос страницы. Сохраненная страница заменяется только страницей той же вакансии;
+    если по адресу другая, создается новая версия для еще не разобранных публикаций
+
+    Args:
+        html: The page or the description of the failure
+        item_counter: Counters of the page
+        status: Status of the answer
+        url: Address of the vacancy
+    """
+
+    page, added = db_handler.get_page(url)
+    item_counter.update({f'WEB_URL {'added' if added else 'updated'}': 1})
+    received = status == http.HTTPStatus.OK
+    if received and page.raw_html and describes_other_vacancy(page.raw_html, html):
+        # The old version keeps the page received earlier / Старая версия сохраняет полученную раньше страницу
+        page.status_code = http.HTTPStatus.OK
+        new_page = VacancyWeb(url=url)
+        db_handler.session.add(new_page)
+        for vacancy in list(page.vacancies):
+            if all(link.source_id != MessageSources.WEB.value for link in vacancy.data_links):
+                vacancy.vacancy_web = new_page
+        page = new_page
+        item_counter.update({'WEB_URL new version': 1})
+    page.status_code, page.last_check = status, datetime.now()
+    if received:
+        page.raw_html, page.parsing_date = html, None
+    else:
+        item_counter.update({'WEB_URL not received': 1})
+
+
 def web_vacancy_fetching(messages_counter: Counter) -> Counter:
     """
     Download the vacancy pages that have not been received yet
@@ -280,32 +382,26 @@ def web_vacancy_fetching(messages_counter: Counter) -> Counter:
 
     # Retrieving URLs of vacancies that need to be checked / Получаем URL вакансий, которые нужно проверить
     print('Retrieving URLs of vacancies that need to be checked')
-    stmt = select(VacancyWeb.url).where(or_(VacancyWeb.raw_html.is_(None),
+    stmt = select(VacancyWeb.url).where(or_(VacancyWeb.status_code.is_(None),
                                             VacancyWeb.status_code.notin_([http.HTTPStatus.NOT_FOUND,
-                                                                           http.HTTPStatus.OK])), )
-    urls = db_handler.session.execute(stmt).scalars().all()
+                                                                           http.HTTPStatus.OK])), ).distinct()
+    # Only addresses of vacancies are requested / Запрашиваются только адреса вакансий
+    urls = [url for url in db_handler.session.execute(stmt).scalars().all() if normalize_vacancy_url(url) == url]
     # Retrieving HTML of vacancy pages / Получаем HTML страниц вакансий
     web_vacancies = asyncio.run(fetch_all(urls))
     for web_vacancy in web_vacancies:
-        filter_fields = {'url': web_vacancy['url']}
         # Replace status code for blocked requests with 429 / Заменяем код статус для заблокированных запросов на 429
         if 'Your IP address' in web_vacancy['html'] and 'has been blocked' in web_vacancy['html']:
             web_vacancy['status'] = http.HTTPStatus.TOO_MANY_REQUESTS  # 429 IP blocked
-        # Updating HTML pages for verified URLs / Обновляем HTML страницы для проверенных URL
-        update_fields = {'raw_html': web_vacancy.get('html'),
-                         'last_check': datetime.now(),
-                         'status_code': web_vacancy.get('status'),
-                         'parsing_date': None}
-        _db_vacancy_web, added = db_handler.upsert_record(VacancyWeb, filter_fields, update_fields)
-        # Updating the message URL's counter / Обновляем счетчик URL сообщений
-        messages_counter.update({f'WEB_URL {'added' if added else 'updated'}': 1})
+        with isolated(f'Web page {web_vacancy['url']}', messages_counter) as item_counter:
+            save_page(web_vacancy['url'], web_vacancy['status'], web_vacancy['html'], item_counter)
     return messages_counter
 
 
 def web_vacancy_parsing(from_date: datetime | None, messages_counter: Counter) -> Counter:
     """
-    Parse the downloaded vacancy pages and save their attributes
-    Разбирает скачанные страницы вакансий и сохраняет их атрибуты
+    Parse the downloaded vacancy pages and save their attributes to all the vacancies of each page
+    Разбирает скачанные страницы вакансий и сохраняет атрибуты всем вакансиям каждой страницы
 
     Args:
         from_date: Also parse again the pages of vacancies received since this date
@@ -314,44 +410,43 @@ def web_vacancy_parsing(from_date: datetime | None, messages_counter: Counter) -
         The message counter, updated
     """
 
-    if from_date is None:
-        from_date = GlobalConst.start_date.replace(year=GlobalConst.start_date.year + 1000)
-    stmt = (select(VacancyWeb, Vacancy, RawMessage.date)
-            .join(Vacancy, VacancyWeb.vacancy_id == Vacancy.id)
-            .join(RawMessage, Vacancy.raw_message_id == RawMessage.id)
-            ).where(and_(VacancyWeb.status_code == http.HTTPStatus.OK,
-                         or_(VacancyWeb.parsing_date.is_(None),
-                             VacancyWeb.parsing_date < VacancyWeb.last_check,
-                             RawMessage.date >= from_date)),
-                    ).order_by(RawMessage.date)
-    processing_items = db_handler.session.execute(stmt).mappings().all()
+    stale = [VacancyWeb.parsing_date.is_(None), VacancyWeb.parsing_date < VacancyWeb.last_check]
+    if from_date is not None:
+        stale.append(VacancyWeb.vacancies.any(Vacancy.raw_message.has(RawMessage.date >= from_date)))
+    stmt = (select(VacancyWeb).where(and_(VacancyWeb.status_code == http.HTTPStatus.OK, or_(*stale)))
+            .order_by(VacancyWeb.id))
+    pages = db_handler.session.scalars(stmt).all()
     desc = 'Processing Website job posting'
-    for item in tqdm(processing_items, desc=desc, ncols=80 + len(desc)):
-        db_vacancy_web = item.get('VacancyWeb')
-        db_vacancy = item.get('Vacancy')
-        parsing_data = WebVacancyParser().parse(html=db_vacancy_web.raw_html if db_vacancy_web else '')
-        # The parsing results are recorded separately in the vacancy table
-        # Результаты парсинга записываем отдельно в таблицу вакансий
-        if db_vacancy:
-            db_vacancy.web_parsing_error = parsing_data.pop('web_parsing_error', None)
-        # Writing the URLs from the parsing results separately into the web job table
-        # URL из результатов парсинга записываем отдельно в таблицу веб-вакансий
-        if db_vacancy_web:
-            db_vacancy_web.url = parsing_data.pop(VacancyAttrs.URL.attr_id, None)
-        # Add job attributes to the database and corresponding job openings
-        # Добавляем в БД и к соответствующим вакансиям атрибуты вакансий
-        for attr_id, attr_value in parsing_data.items():
-            # Creating or finding a attribute vacancy object / Создаем или получаем объекты аттрибутов вакансии
-            db_attr, _added = db_handler.upsert_record(VacancyData,
-                                                       {'attr_name_id': attr_id, 'attr_value': attr_value},
-                                                       {'attr_source_id': MessageSources.WEB.value})
-            if db_vacancy and (db_attr not in db_vacancy.vacancy_data):
-                db_vacancy.vacancy_data.append(db_attr)
-        if db_vacancy_web:
-            db_vacancy_web.parsing_date = datetime.now().astimezone()
-        # Updating the vacancy messages counter / Обновляем счетчик сообщений с вакансиями
-        messages_counter.update({'WEB_VACANCY_PARSED': 1})
+    for page in tqdm(pages, desc=desc, ncols=80 + len(desc)):
+        with isolated(f'Web page {page.url}', messages_counter) as item_counter:
+            parsing_data = WebVacancyParser().parse(html=page.raw_html)
+            # The parsing results are recorded separately in the vacancy table
+            # Результаты парсинга записываем отдельно в таблицу вакансий
+            error = parsing_data.pop('web_parsing_error', None)
+            # The address is already known from the message, the page does not change it
+            # Адрес уже известен из сообщения, страница его не меняет
+            parsing_data.pop(VacancyAttrs.URL.attr_id, None)
+            for vacancy in page.vacancies:
+                vacancy.web_parsing_error = error
+                save_attributes(vacancy, parsing_data, MessageSources.WEB)
+                item_counter.update({'WEB_VACANCY_PARSED': 1})
+            page.parsing_date = datetime.now()
     return messages_counter
+
+
+def load_private_settings() -> dict[str, str]:
+    """
+    Read the confidential parameters and check that all the required ones are set
+    Читает конфиденциальные параметры и проверяет, что заданы все обязательные
+
+    Raises:
+        SystemExit: With the list of the missing parameters
+    """
+
+    settings = {name: value for name, value in dotenv_values(GlobalConst.private_settings_file).items() if value}
+    if missing := [name for name in GlobalConst.required_settings if name not in settings]:
+        sys.exit(f'Set in {GlobalConst.private_settings_file} / Задайте в файле настроек: {', '.join(missing)}')
+    return settings
 
 
 def main() -> None:
@@ -361,7 +456,7 @@ def main() -> None:
     """
 
     # Loading confidential Telegram API parameters / Загрузка конфиденциальных параметров Telegram API
-    private_settings = dotenv_values(GlobalConst.private_settings_file)
+    private_settings = load_private_settings()
     # Initializing the message counter for all types / Инициализация счетчика сообщений всех типов
     messages_counter: Counter[str] = Counter()
 
