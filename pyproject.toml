@@ -1,11 +1,12 @@
 [project]
 name = "job_posting_parser"
 version = "0.1.0"
-description = ""
+description = "Collects job postings from Telegram, email and vacancy pages into SQLite for market analysis"
 authors = [
-    {name = "Common",email = "shypulin@ukr.net"}
+    {name = "Sergiy Shypulin"}
 ]
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.14"
 dependencies = [
     "aiohttp (>=3.13.3,<4.0.0)",
@@ -40,6 +41,13 @@ build-backend = "poetry.core.masonry.api"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+#----- Coverage config -----
+
+# Покрытие считается по коду приложения и инструментов: poetry run pytest --cov
+[tool.coverage.run]
+source = ["."]
+omit = ["tests/*", "Notes/*", ".venv/*"]
 
 #----- PyLint config -----
 
@@ -107,5 +115,6 @@ ignore_missing_imports = true
 dev = [
     "pytest (>=9.2.0,<10.0.0)",
     "pylint (>=4.2.1,<5.0.0)",
-    "mypy (>=2.5.0,<3.0.0)"
+    "mypy (>=2.5.0,<3.0.0)",
+    "pytest-cov (>=7.1.0,<8.0.0)"
 ]
