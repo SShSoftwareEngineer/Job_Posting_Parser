@@ -357,6 +357,8 @@ class DatabaseHandler:
 
         # Connecting to the database. Creating and setup a database connection and constants tables
         # Создаем соединение с базой данных и настраиваем его, а также таблицы-справочники констант
+        # The directory is not in git, create it on the first run / Каталога нет в git, создаем при первом запуске
+        GlobalConst.database_file.parent.mkdir(exist_ok=True)
         self.engine = create_engine(f'sqlite:///{GlobalConst.database_file}')
         self.setup_database_connection()
 
