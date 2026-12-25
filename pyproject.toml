@@ -43,6 +43,13 @@ pythonpath = ["."]
 
 #----- PyLint config -----
 
+[tool.pylint.main]
+# Архив и виртуальное окружение не проверяются
+ignore = [".venv", "Notes"]
+load-plugins = [
+    "pylint.extensions.docparams"  # Секции Args / Returns / Raises должны совпадать с кодом
+]
+
 [tool.pylint.basic]
 # Разрешаем TypeVar именовать в стиле CamelCase с длинными именами
 typevar-rgx = "^[A-Z][a-zA-Z0-9]+$"
@@ -50,29 +57,49 @@ typevar-rgx = "^[A-Z][a-zA-Z0-9]+$"
 [tool.pylint.format]
 max-line-length = 120
 
+[tool.pylint."messages control"]
+enable = ["useless-suppression"]  # Лишние подавления тоже ошибка
+
+[tool.pylint.design]
+# Парсеру и заглушке хватает одного метода, у моделей данных методов нет
+min-public-methods = 1
+exclude-too-few-public-methods = ["pydantic.*", "sqlalchemy.*"]
+
+[tool.pylint.parameter_documentation]
+# Отсутствие секции ошибкой не считается, проверяется только ее соответствие коду
+accept-no-param-doc = true
+accept-no-raise-doc = true
+accept-no-return-doc = true
+accept-no-yields-doc = true
+
+[tool.pylint.typecheck]
+# Нужна только tools/telegram_qr_login.py, ставится вручную и в CI отсутствует
+ignored-modules = ["qrcode"]
+
 #----- MyPy config -----
 
 [tool.mypy]
-# Указываем MyPy использовать плагин Pydantic для корректной проверки моделей
+# Что проверять при запуске `mypy` без аргументов
+files = ["*.py", "configs", "tools", "tests"]
+# Плагин Pydantic для корректной проверки моделей
 plugins = ["pydantic.mypy"]
+warn_return_any = true
+warn_unused_configs = true
+warn_unused_ignores = true
+check_untyped_defs = true  # Проверять тела функций без аннотаций типов
 
-# Настройки для плагина Pydantic
+# Настройки плагина Pydantic
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
 warn_required_dynamic_aliases = true
 
-# Базовые настройки строгости
-warn_return_any = true
-warn_unused_configs = true
-check_untyped_defs = true  # Проверять тела функций без аннотаций типов
-
-# Игнорируем библиотеки без файлов типов (Stubs)
+# Библиотеки без описаний типов
 [[tool.mypy.overrides]]
 module = [
     "telethon.*",
     "imapclient.*",
-    "aiohttp.*"  # Иногда тоже может капризничать без типов
+    "qrcode"
 ]
 ignore_missing_imports = true
 

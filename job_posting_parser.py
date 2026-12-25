@@ -8,7 +8,9 @@ import hashlib
 import http
 import json
 from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 import aiohttp
 from imapclient import IMAPClient
 from sqlalchemy import select, func, or_, and_
@@ -23,20 +25,19 @@ from parsers import TgRawParser, TgVacancyParser, TgStatisticParser, EmailRawPar
     EmailVacancyParserVer1, WebVacancyParser
 
 
-# pylint: disable=too-many-locals
-def telegram_messages_processing(tg_client: TelegramClient, bot_name: str, from_first: bool,
-                                 messages_counter: Counter) -> Counter:
+def telegram_messages_processing(  # pylint: disable=too-many-locals
+        tg_client: TelegramClient, bot_name: str, from_first: bool, messages_counter: Counter) -> Counter:
     """
-    Receiving and processing new messages from a Telegram bot
-    Получение и обработка новых сообщений из Telegram бота
+    Receive the new messages of the Telegram bot, parse and save them
+    Получает новые сообщения Telegram-бота, разбирает и сохраняет их
 
-    Attributes:
-        tg_client (TelegramClient): Telegram client object
-        bot_name (str): targeting Telegram bot name
-        from_first (bool): flag for receiving messages from the beginning of time
-        messages_counter (Counter): Message counter for all types of messages
+    Args:
+        from_first: Receive all messages from the start date, not only the new ones
+        tg_client: Logged in Telegram client
+        bot_name: Bot whose chat is read
+        messages_counter: Counters of the report
     Returns:
-        Counter: Updated message counter for all types
+        The message counter, updated
     """
 
     # Determine the last Telegram message date in the database / Определяем дату последнего Telegram сообщения в БД
@@ -122,20 +123,19 @@ def telegram_messages_processing(tg_client: TelegramClient, bot_name: str, from_
     return messages_counter
 
 
-# pylint: disable=too-many-locals
-def email_messages_processing(imap_client: IMAPClient, folder_name: str, from_first: bool,
-                              messages_counter: Counter) -> Counter:
+def email_messages_processing(  # pylint: disable=too-many-locals
+        imap_client: IMAPClient, folder_name: str, from_first: bool, messages_counter: Counter) -> Counter:
     """
-    Receiving and processing new messages from a IMAP Email client
-    Получение и обработка новых сообщений из IMAP Email клиента
+    Receive the new letters of the mail folder, parse and save them
+    Получает новые письма из папки почты, разбирает и сохраняет их
 
-    Attributes:
-        imap_client (IMAPClient): IMAPClient client object
-        folder_name (str): targeting Email folder name
-        from_first (bool): flag for receiving messages from the beginning of time
-        messages_counter (Counter): Message counter for all types of messages
+    Args:
+        from_first: Receive all letters from the start date, not only the new ones
+        imap_client: Logged in IMAP client
+        folder_name: Mail folder to read
+        messages_counter: Counters of the report
     Returns:
-        Counter: Updated message counter for all types
+        The message counter, updated
     """
 
     # Processing the received list of messages / Обрабатываем полученный список сообщений
@@ -216,21 +216,18 @@ def email_messages_processing(imap_client: IMAPClient, folder_name: str, from_fi
     return messages_counter
 
 
-async def fetch_html(session, url) -> dict:
+async def fetch_html(session: aiohttp.ClientSession, url: str) -> dict:
     """
-    Retrieving HTML of a single page
-    Получение HTML одной страницы
+    Get the HTML of one page, errors are returned instead of raised
+    Получает HTML одной страницы, ошибки возвращаются, а не выбрасываются
 
-    Attributes:
-        session: aiohttp ClientSession object for making HTTP requests
-        url: URL of the page to fetch
     Returns:
-        dict: A dictionary containing the URL, HTTP status code, and HTML content or error message
+        'url', 'status' (0 if there was no response) and 'html' (the page or the error message)
     """
 
-    result = {'url': url}
+    result: dict[str, Any] = {'url': url}
     try:
-        async with session.get(url, timeout=GlobalConst.timeout_seconds) as response:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=GlobalConst.timeout_seconds)) as response:
             if response.status == http.HTTPStatus.OK:
                 html_content = await response.text()
                 result.update({'status': response.status, 'html': html_content.strip()})
@@ -246,22 +243,24 @@ async def fetch_html(session, url) -> dict:
     return result
 
 
-async def fetch_all(urls, max_concurrent=GlobalConst.max_concurrent_requests) -> list | tuple:
+async def fetch_all(urls: Sequence[str],
+                    max_concurrent: int = GlobalConst.max_concurrent_requests) -> list[dict]:
     """
-    Getting HTML for multiple pages with a limit on the number of simultaneous requests
-    Получение HTML нескольких страниц с ограничением по количеству одновременных запросов
+    Get the HTML of several pages with a limit on simultaneous requests
+    Получает HTML нескольких страниц с ограничением числа одновременных запросов
 
-    Attributes:
-        urls: List of URLs to fetch
-        max_concurrent: Maximum number of concurrent requests (default is defined in GlobalConst)
     Returns:
-        List of dictionaries containing the URL, HTTP status code, and HTML content or error message for each URL
+        Results of `fetch_html` in the order of the URLs
     """
 
     semaphore = asyncio.Semaphore(max_concurrent)
     headers = {'User-Agent': GlobalConst.user_agent}
 
-    async def fetch_with_sem(_session, url):
+    async def fetch_with_sem(_session: aiohttp.ClientSession, url: str) -> dict:
+        """
+        Get a page when the limit allows it
+        Получает страницу, когда позволяет ограничение
+        """
         async with semaphore:
             return await fetch_html(_session, url)
 
@@ -272,13 +271,11 @@ async def fetch_all(urls, max_concurrent=GlobalConst.max_concurrent_requests) ->
 
 def web_vacancy_fetching(messages_counter: Counter) -> Counter:
     """
-    Receiving new vacancy posting from a web-site
-    Получение новых сообщений о вакансиях с сайта
+    Download the vacancy pages that have not been received yet
+    Скачивает страницы вакансий, которые еще не получены
 
-    Attributes:
-        messages_counter (Counter): Message counter for all types of messages
     Returns:
-        Counter: Updated message counter for all types
+        The message counter, updated
     """
 
     # Retrieving URLs of vacancies that need to be checked / Получаем URL вакансий, которые нужно проверить
@@ -292,7 +289,7 @@ def web_vacancy_fetching(messages_counter: Counter) -> Counter:
     for web_vacancy in web_vacancies:
         filter_fields = {'url': web_vacancy['url']}
         # Replace status code for blocked requests with 429 / Заменяем код статус для заблокированных запросов на 429
-        if 'Your IP address' in web_vacancy.get('html') and 'has been blocked' in web_vacancy.get('html'):
+        if 'Your IP address' in web_vacancy['html'] and 'has been blocked' in web_vacancy['html']:
             web_vacancy['status'] = http.HTTPStatus.TOO_MANY_REQUESTS  # 429 IP blocked
         # Updating HTML pages for verified URLs / Обновляем HTML страницы для проверенных URL
         update_fields = {'raw_html': web_vacancy.get('html'),
@@ -307,14 +304,14 @@ def web_vacancy_fetching(messages_counter: Counter) -> Counter:
 
 def web_vacancy_parsing(from_date: datetime | None, messages_counter: Counter) -> Counter:
     """
-    Parsing new vacancy messages from a web-site
-    Парсинг новых сообщений о вакансиях с сайта
+    Parse the downloaded vacancy pages and save their attributes
+    Разбирает скачанные страницы вакансий и сохраняет их атрибуты
 
-    Attributes:
-        from_date (datetime | None): Date to filter vacancies for parsing. If None, all vacancies will be parsed.
-        messages_counter (Counter): Message counter for all types of messages
+    Args:
+        from_date: Also parse again the pages of vacancies received since this date
+        messages_counter: Counters of the report
     Returns:
-        Counter: Updated message counter for all types
+        The message counter, updated
     """
 
     if from_date is None:
@@ -357,18 +354,16 @@ def web_vacancy_parsing(from_date: datetime | None, messages_counter: Counter) -
     return messages_counter
 
 
-def main():
+def main() -> None:
     """
-    Main function for receiving, processing and saving job posting messages from Telegram, Email and web site to the DB
-    Основная функция для получения, обработки и сохранения в БД сообщений о вакансиях из Telegram бота, Email и c сайта
-    Returns:
-        None
+    Run all stages: Telegram, email, the site, and print the report
+    Выполняет все этапы: Telegram, почта, сайт, и выводит отчет
     """
 
     # Loading confidential Telegram API parameters / Загрузка конфиденциальных параметров Telegram API
     private_settings = dotenv_values(GlobalConst.private_settings_file)
     # Initializing the message counter for all types / Инициализация счетчика сообщений всех типов
-    messages_counter = Counter()
+    messages_counter: Counter[str] = Counter()
 
     # Creating a client for working with Telegram / Создание клиента для работы с Telegram
     tg_client = tg_handler.init_tg_client(int(private_settings['APP_API_ID']), private_settings['APP_API_HASH'],
@@ -395,6 +390,7 @@ def main():
         messages_counter = web_vacancy_fetching(messages_counter)
     with db_handler.session.begin():
         parse_from_date = None
+        # Set a date to parse the pages again / Для повторного разбора страниц задать дату
         # parse_from_date = datetime(2020, 1, 1)
         messages_counter = web_vacancy_parsing(from_date=parse_from_date, messages_counter=messages_counter)
 

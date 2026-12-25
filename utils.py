@@ -1,3 +1,8 @@
+"""
+Helpers for converting dates, numbers and HTML text
+Вспомогательные преобразования дат, чисел и HTML-текста
+"""
+
 import re
 from datetime import datetime
 
@@ -6,12 +11,11 @@ from dateutil.parser import parse
 
 def parse_date_string(date_str: str) -> datetime | None:
     """
-    Parses a date string and returns a datetime object.
-    Парсит строку даты и возвращает объект datetime.
-    Attributes:
-        date_str (str): Date string to parse
+    Parse a date string, the day going first in an ambiguous date
+    Разбирает строку с датой, в неоднозначной дате первым считается день
+
     Returns:
-        datetime | None: Parsed datetime object or None if parsing fails
+        The date, or None if the string is empty or cannot be parsed
     """
 
     if not date_str:
@@ -24,8 +28,8 @@ def parse_date_string(date_str: str) -> datetime | None:
 
 def str_to_numeric(value: str | None) -> int | float | None:
     """
-    Safe conversion of a string to a numeric value (int or float)
-    Безопасное преобразование строки в числовое значение (int или float)
+    Safely convert a string to a number, a comma being accepted as the decimal separator
+    Безопасно преобразует строку в число, десятичным разделителем может быть и запятая
     """
     result = None
     if value:
@@ -41,10 +45,10 @@ def str_to_numeric(value: str | None) -> int | float | None:
     return result
 
 
-def html_to_text(html_str: str | None) -> str | None:
+def html_to_text(html_str: str) -> str:
     """
-    Convert HTML text to plain text
-    Преобразование HTML-текста в обычный текст
+    Convert HTML to plain text, block tags becoming line breaks
+    Преобразует HTML в обычный текст, блочные теги становятся переносами строк
     """
     # Replacing '\n' sequences with spaces.
     # Заменяем последовательности '\n' на пробелы

@@ -1,25 +1,24 @@
 """
-Module for working with IMAP Email
-Модуль для работы с IMAP Email
+Work with a mailbox over IMAP
+Работа с почтовым ящиком по IMAP
 """
 
-from email.header import decode_header
-from imapclient import IMAPClient  # type: ignore[import-untyped]
+from email.header import Header, decode_header
+from typing import Any
+from imapclient import IMAPClient
 
 
 def init_imap_client(host: str, port: int, timeout: float, username: str, password: str) -> IMAPClient:
     """
-    Initializes IMAP Email client
-    Инициализирует клиент IMAP Email
+    Create an IMAP client and log in
+    Создает IMAP-клиент и выполняет вход
 
-    Attributes:
-        host (str): IMAP server host.
-        port (int): IMAP server port.
-        timeout (float): Connection timeout in seconds.
-        username (str): Username for authentication.
-        password (str): Password for authentication.
-    Returns:
-        IMAPClient: Initialized IMAP client.
+    Args:
+        timeout: Connection timeout in seconds
+        host: IMAP server
+        port: IMAP server port
+        username: Mailbox login
+        password: Mailbox password
     """
 
     imap_client = IMAPClient(host=host, port=port, use_uid=True, timeout=timeout)
@@ -27,15 +26,10 @@ def init_imap_client(host: str, port: int, timeout: float, username: str, passwo
     return imap_client
 
 
-def decode_email_field(field_value):
+def decode_email_field(field_value: str | Header | None) -> str:
     """
-    Function for decoding email fields
-    Функция декодирования полей письма
-
-    Attributes:
-        field_value: Encoded email field value.
-    Returns:
-        Decoded email field value as a string.
+    Decode an email header field, such as the sender or the subject
+    Декодирует поле заголовка письма, например отправителя или тему
     """
 
     if not field_value:
@@ -49,17 +43,17 @@ def decode_email_field(field_value):
     return decoded
 
 
-def get_email_list(imap_client: IMAPClient, folder_name: str, last_date: str) -> dict:
+def get_email_list(imap_client: IMAPClient, folder_name: str, last_date: str) -> dict[int, Any]:
     """
-    Function to get a list of emails from an IMAP Email account
-    Получение списка писем из IMAP Email аккаунта
+    Fetch the letters of a folder received since the given date
+    Получает письма из папки, начиная с заданной даты
 
-    Attributes:
-        imap_client (IMAPClient): Initialized IMAP client.
-        folder_name (str): Name of the email folder to fetch emails from.
-        last_date (str): Date string in format 'DD-Mon-YYYY' to filter emails since that date.
+    Args:
+        last_date: Date in the 'DD-Mon-YYYY' format
+        imap_client: Logged in client
+        folder_name: Mail folder to read
     Returns:
-        dict: Dictionary containing email data.
+        Data of each letter by its UID
     """
 
     with imap_client as client:
@@ -67,7 +61,7 @@ def get_email_list(imap_client: IMAPClient, folder_name: str, last_date: str) ->
         # Receiving a list of email UIDs / Получаем список UID писем
         email_uids = client.search(['SINCE', last_date])
         # Receiving the bodies of letters / Получаем тела писем
-        emails_list = client.fetch(email_uids, [
+        emails_list: dict[int, Any] = client.fetch(email_uids, [
             'ENVELOPE',  # From whom, subject, date / От кого, тема, дата
             'FLAGS',  # Flags (read, important, etc.) / Флаги (прочитано, важное и т.д.)
             'RFC822.SIZE',  # Letter size / Размер письма

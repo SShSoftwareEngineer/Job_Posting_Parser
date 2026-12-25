@@ -1,3 +1,8 @@
+"""
+Constants of the application: paths, limits and enumerations
+Константы приложения: пути, ограничения и перечисления
+"""
+
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum, StrEnum
@@ -6,6 +11,11 @@ from pathlib import Path
 
 @dataclass
 class GlobalConst:
+    """
+    Paths, limits and other common settings
+    Пути, ограничения и другие общие настройки
+    """
+
     private_settings_file = Path(
         'configs') / '.env'  # Confidential data file name / Имя файла с конфиденциальными данными
     database_file = Path('database') / 'job_archive.db'  # SQLite file name / Имя файла SQLite базы данных
@@ -17,13 +27,16 @@ class GlobalConst:
     # Maximum number of concurrent HTTP requests
     # Максимальное количество одновременных HTTP запросов
     max_concurrent_requests = 10
-    user_agent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3'  # User-Agent for HTTP requests / User-Agent для HTTP запросов
+    # User-Agent for HTTP requests / User-Agent для HTTP запросов
+    user_agent = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
+                  'Chrome/58.0.3029.110 Safari/537.3')
     start_date = datetime(2020, 1, 1)
 
 
 class MessageSources(Enum):
     """
-    Constants for different sources of messages.
+    Sources of messages
+    Источники сообщений
     """
     WEB = 1
     EMAIL = 2
@@ -32,7 +45,8 @@ class MessageSources(Enum):
 
 class MessageTypes(Enum):
     """
-    Constants for different types of messages.
+    Types of messages
+    Типы сообщений
     """
     TG_VACANCY = 1, 'tg_vacancy'
     TG_STATISTIC = 2, 'tg_statistic'
@@ -41,13 +55,13 @@ class MessageTypes(Enum):
     EMAIL_VACANCY = 5, 'email_vacancy'
     EMAIL_UNKNOWN = 6, 'email_unknown'
 
-    def __init__(self, type_id: int, config_name: str):
+    def __init__(self, type_id: int, config_name: str) -> None:
         """
-        Initializes the MessageTypes enum.
-        Инициализация MessageTypes enum.
-        Attributes:
-            type_id (int): The ID of the file type.
-            config_name (str): Type name in config.toml file.
+        Split the member value into the ID and the name
+        Разделяет значение элемента на ID и имя
+
+        Args:
+            config_name: Name of the type in config.toml
         """
         self.type_id = type_id
         self.config_name = config_name
@@ -55,12 +69,8 @@ class MessageTypes(Enum):
     @classmethod
     def get_message_type_by_config_name(cls, config_name: str) -> 'MessageTypes':
         """
-        Returns the MessageTypes for a given type message.
-        Возвращает MessageTypes для заданного сообщения.
-        Attributes:
-            config_name (str): The type name in config file.
-        Returns:
-            MessageTypes: The corresponding MessageTypes enum member.
+        Find a type by its name in config.toml, TG_UNKNOWN if there is no such name
+        Находит тип по имени из config.toml, если такого имени нет - TG_UNKNOWN
         """
 
         result = MessageTypes.TG_UNKNOWN
@@ -72,12 +82,8 @@ class MessageTypes(Enum):
     @classmethod
     def get_message_type_id(cls, message_type: 'MessageTypes') -> int:
         """
-        Returns the MessageTypes ID for a given message type.
-        Возвращает MessageTypes ID для заданного типа сообщения.
-        Attributes:
-            message_type (MessageTypes): The message type.
-        Returns:
-            ID: The corresponding ID.
+        ID of a message type
+        ID типа сообщения
         """
 
         result = MessageTypes.TG_UNKNOWN.value[0]
@@ -89,7 +95,8 @@ class MessageTypes(Enum):
 
 class HttpStatusCodes(Enum):
     """
-    Constants for HTTP status codes.
+    HTTP status codes
+    Коды состояния HTTP
     """
     OK = 200
     NOCONTENT = 204
@@ -105,8 +112,8 @@ class HttpStatusCodes(Enum):
 
 class TableNames(Enum):
     """
-    Table names in the database for different types of messages.
-    Имена таблиц в базе данных для разных типов сообщений.
+    Names of the database tables
+    Имена таблиц базы данных
     """
     RAW_MESSAGES = 'raw_messages'
     VACANCIES = 'vacancies'
@@ -125,15 +132,16 @@ class TableNames(Enum):
     @staticmethod
     def get_table_names() -> list[str]:
         """
-        Returns a list of model names and their corresponding table names.
+        Names of all the tables
+        Имена всех таблиц
         """
         return [item.value for item in TableNames]
 
 
 class VacancyAttrs(Enum):
     """
-    Job parameter names.
-    Наименование параметров вакансий.
+    Vacancy attributes: ID and value type
+    Атрибуты вакансии: ID и тип значения
     """
 
     POSITION = 1, 'string'
@@ -156,12 +164,10 @@ class VacancyAttrs(Enum):
     JOB_DESC = 18, 'string'
     NOTES = 19, 'string'
 
-    def __init__(self, attr_id: int, attr_type: str):
+    def __init__(self, attr_id: int, attr_type: str) -> None:
         """
-        Initializes the VacancyAttrs enum.
-        Инициализация VacancyAttrs enum.
-        Attributes:
-
+        Split the member value into the ID and the type
+        Разделяет значение элемента на ID и тип
         """
         self.attr_id = attr_id
         self.attr_type = attr_type
@@ -169,15 +175,11 @@ class VacancyAttrs(Enum):
     @classmethod
     def get_name_by_id(cls, attr_id: int) -> str:
         """
-        Returns the VacancyAttrs.name in lower case for a given attr_id.
-        Возвращает VacancyAttrs.name для заданного attr_id.
-        Attributes:
-            attr_id (int): The ID of attribute.
-        Returns:
-            str: The corresponding name of VacancyAttrs enum member.
+        Name of an attribute in lower case, an empty string if the ID is unknown
+        Имя атрибута в нижнем регистре, для неизвестного ID - пустая строка
         """
 
-        result = 0
+        result = ''
         for item in cls:
             if item.attr_id == attr_id:
                 result = item.name.lower()
@@ -185,6 +187,11 @@ class VacancyAttrs(Enum):
 
 
 class ReportLabel(StrEnum):
+    """
+    Captions of the report counters
+    Подписи счетчиков отчета
+    """
+
     EMAIL_MESS = "Email messages received"
     EMAIL_RAW = "Email RAW messages processed"
     EMAIL_RAW_ADD = "Email RAW messages added"

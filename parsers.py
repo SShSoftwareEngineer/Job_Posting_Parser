@@ -1,6 +1,6 @@
 """
-Module for parsing Telegram and Email messages, as well as job postings from websites.
-Модуль для парсинга сообщений Telegram и Email, а также объявлений о вакансиях с веб-сайтов.
+Parsing of Telegram messages, emails and vacancy pages of the site
+Разбор сообщений Telegram, писем и страниц вакансий с сайта
 """
 
 import base64
@@ -13,36 +13,45 @@ from collections import ChainMap
 from email import message_from_bytes, policy
 from typing import Any
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from config_handler import config, Repls
 from configs.config import MessageSources, MessageTypes, VacancyAttrs
 from email_handler import decode_email_field
 from utils import str_to_numeric, parse_date_string, html_to_text
 
 
-class MessageParser(ABC):  # pylint: disable=too-few-public-methods
+class MessageParser(ABC):
     """
-    Абстрактный класс, реализация возвращает словарь с результатами парсинга
+    Base class of the parsers
+    Базовый класс парсеров
     """
 
     @abstractmethod
-    def parse(self, **options) -> Any:
+    def parse(self, **options: Any) -> Any:
         """
-        Абстрактный метод, реализация возвращает словарь с результатами парсинга
+        Parse the source passed in the keyword arguments
+        Разбирает источник, переданный именованными аргументами
         """
 
 
-class TgRawParser(MessageParser):  # pylint: disable=too-few-public-methods
+class TgRawParser(MessageParser):
     """
-    Класс для парсинга исходных сообщений Telegram, возвращает словарь с результатами парсинга
+    Parser of a Telegram message as a whole
+    Парсер сообщения Telegram целиком
     """
 
-    def parse(self, **options) -> dict:
+    def parse(self, **options: Any) -> dict:
         """
-        Функция для парсинга исходных сообщений Telegram, возвращает словарь с результатами парсинга
+        Take the common fields of a message and detect its type
+        Берет общие поля сообщения и определяет его тип
+
+        Args:
+            options: `message` - Telethon message object
+        Returns:
+            Fields of a raw message record, empty without a message
         """
 
-        message = options.get('message', None)  # type(message) == Message
+        message = options.get('message', None)
         if message is None:
             return {}
         if hasattr(message, 'text'):
@@ -73,13 +82,15 @@ class TgRawParser(MessageParser):  # pylint: disable=too-few-public-methods
 
 class TgVacancyParser(MessageParser):
     """
-    Класс для парсинга сообщений Telegram с вакансиями, возвращает словарь с результатами парсинга
+    Parser of a Telegram message with vacancies
+    Парсер сообщения Telegram с вакансиями
     """
 
     @staticmethod
     def vacancy_split(text: str) -> list[str]:
         """
-        Функция для разделения текста сообщения Telegram с вакансиями на отдельные части по двойным переносам строк
+        Split a message into vacancies by empty lines, keeping the empty lines inside a vacancy
+        Делит сообщение на вакансии по пустым строкам, сохраняя пустые строки внутри вакансии
         """
 
         text = text.replace('\n\n', 'Possible_Vacancy_Splitter')
@@ -88,18 +99,24 @@ class TgVacancyParser(MessageParser):
         text = text.replace('Possible_Vacancy_Splitter', '\n')
         return text.split('\n\n')
 
-    def parse(self, **options) -> list[dict]:  # pylint: disable=too-many-locals
+    def parse(self, **options: Any) -> list[dict]:  # pylint: disable=too-many-locals
         """
-        Функция для парсинга списка сообщений Telegram с вакансиями, возвращает список словарей с результатами парсинга
+        Extract the vacancies of a message
+        Извлекает вакансии из сообщения
+
+        Args:
+            options: `text` - message text
+        Returns:
+            Attributes of each vacancy by attribute ID, and 'message_parsing_error'
         """
 
         parsed_vacancies_data: list[dict] = []
-        text = options.get('text', None)  # type(text) == str
+        text = options.get('text', None)
         if not text:
             return parsed_vacancies_data
         # Разделение текста сообщения Telegram с несколькими вакансиями на отдельные части по двойным переносам строк
         message_parts = self.vacancy_split(text)
-        # Обработка каждой части текста сообщения
+        # Process each part of the text / Обработка каждой части текста сообщения
         for message_part in message_parts:
             parsed_data: dict[int | str, str | int | float | None] = {}
             message_part = message_part.replace('\n\n', '\n').strip()
@@ -158,14 +175,15 @@ class TgVacancyParser(MessageParser):
 
 class TgStatisticParser(MessageParser):
     """
-    Класс для парсинга сообщений Telegram со статистикой, возвращает словарь с результатами парсинга
+    Parser of a Telegram message with statistics
+    Парсер сообщения Telegram со статистикой
     """
 
     @staticmethod
-    def set_numeric_attr(text: str, patterns: list) -> None | int | float:
+    def set_numeric_attr(text: str, patterns: list[str]) -> None | int | float:
         """
-        Extracting numerical values from the Telegram message text
-        Извлечение числового значения из текста сообщения Telegram
+        Find the number that follows any of the signatures
+        Находит число, стоящее после любой из сигнатур
         """
 
         result = None
@@ -175,21 +193,29 @@ class TgStatisticParser(MessageParser):
             result = str_to_numeric(match.group(2))
         return result
 
-    def parse(self, **options) -> dict:
+    def parse(self, **options: Any) -> dict:
         """
-        Функция парсинга сообщений Telegram со статистикой, возвращает словарь с результатами парсинга
+        Extract the statistics of a message
+        Извлекает статистику из сообщения
+
+        Args:
+            options: `text` - message text
+        Returns:
+            Fields of a statistics record, empty without a text
         """
 
-        text = options.get('text', None)  # type(text) == str
+        text = options.get('text', None)
         if not text:
             return {}
         # Extracting numerical values / Извлечение числовых значений
         signs = config.tg_statistic_text_signs
-        parsed_data = {'vacancies_in_30d': self.set_numeric_attr(text, signs.vacancies_in_30d),
-                       'candidates_online': self.set_numeric_attr(text, signs.candidates_online),
-                       'responses_to_vacancies': self.set_numeric_attr(text, signs.responses_to_vacancies),
-                       'vacancies_per_week': self.set_numeric_attr(text, signs.vacancies_per_week),
-                       'candidates_per_week': self.set_numeric_attr(text, signs.candidates_per_week)}
+        parsed_data: dict[str, int | float | str | None] = {
+            'vacancies_in_30d': self.set_numeric_attr(text, signs.vacancies_in_30d),
+            'candidates_online': self.set_numeric_attr(text, signs.candidates_online),
+            'responses_to_vacancies': self.set_numeric_attr(text, signs.responses_to_vacancies),
+            'vacancies_per_week': self.set_numeric_attr(text, signs.vacancies_per_week),
+            'candidates_per_week': self.set_numeric_attr(text, signs.candidates_per_week),
+        }
         # Extracting salary information / Извлечение информации о зарплате
         pattern = f"(?:({'|'.join(config.tg_statistic_text_signs.salary)}):? +){config.regex_patterns.salary_range}"
         match = re.search(pattern, text)
@@ -206,33 +232,40 @@ class TgStatisticParser(MessageParser):
         return parsed_data
 
 
-class EmailRawParser(MessageParser):  # pylint: disable=too-few-public-methods
+class EmailRawParser(MessageParser):
     """
-    Класс для парсинга исходных сообщений Email, возвращает словарь с результатами парсинга
+    Parser of a letter as a whole
+    Парсер письма целиком
     """
 
-    def parse(self, **options) -> dict:  # pylint: disable=too-many-branches
+    def parse(self, **options: Any) -> dict:  # pylint: disable=too-many-branches
         """
-        Функция для парсинга исходных сообщений Email, возвращает словарь с результатами парсинга
+        Decode a letter, take its text and HTML and detect its type
+        Декодирует письмо, берет его текст и HTML и определяет тип
+
+        Args:
+            options: `email_uid` and `email_body` - the UID and the data of a letter from the server
+        Returns:
+            Fields of the letter, empty without both arguments
         """
 
-        email_uid = options.get('email_uid', None)  # type(email_uid) == int
-        email_body = options.get('email_body', None)  # type(email_body) == dict
-        if not all([email_uid, email_body]):
+        email_uid = options.get('email_uid', None)
+        email_body = options.get('email_body', None)
+        if not email_uid or not email_body:
             return {}
         # Получаем объект сообщения электронной почты (email.message.Message или EmailMessage)
         email_message = message_from_bytes(email_body[b'RFC822'], policy=policy.default)
-        # Парсим объект сообщения и извлекаем текст и вложения
+        # Extract the text and the attachments / Извлекаем текст и вложения
         date = parse_date_string(email_message['Date'])
-        parsed_data = {'email_uid': email_uid,
-                       'message_id': None,
-                       'from': decode_email_field(email_message['From']),
-                       'subject': decode_email_field(email_message['Subject']),
-                       'date': date.astimezone() if date else None,
-                       'text': '',
-                       'html': '',
-                       'attachments': [],
-                       'message_source_id': MessageSources.EMAIL.value}
+        parsed_data: dict[str, Any] = {'email_uid': email_uid,
+                                       'message_id': None,
+                                       'from': decode_email_field(email_message['From']),
+                                       'subject': decode_email_field(email_message['Subject']),
+                                       'date': date.astimezone() if date else None,
+                                       'text': '',
+                                       'html': '',
+                                       'attachments': [],
+                                       'message_source_id': MessageSources.EMAIL.value}
         if email_message.is_multipart():
             for part in email_message.walk():
                 content_type = part.get_content_type()
@@ -252,7 +285,7 @@ class EmailRawParser(MessageParser):  # pylint: disable=too-few-public-methods
                 else:
                     parsed_data['text'] = content
             except (KeyError, AttributeError, UnicodeDecodeError, LookupError) as err:
-                # Обрабатываем конкретные ошибки, которые могут возникнуть
+                # Decoding errors: take the payload as it is / Ошибки декодирования: берем содержимое как есть
                 print(err.__class__.__name__, str(err))
                 payload = email_message.get_payload(decode=True)
                 if isinstance(payload, bytes):
@@ -271,19 +304,25 @@ class EmailRawParser(MessageParser):  # pylint: disable=too-few-public-methods
         return parsed_data
 
 
-class EmailVacancyParserVer0(MessageParser):  # pylint: disable=too-few-public-methods
+class EmailVacancyParserVer0(MessageParser):
     """
-    Класс для парсинга HTML содержимого сообщений Email с вакансиями, возвращает словарь с результатами парсинга
-    Формат сообщений до 2025-01-24 включительно
+    Parser of vacancy letters of the format used up to 24.01.2025
+    Парсер писем с вакансиями в формате, действовавшем до 24.01.2025
     """
 
-    def parse(self, **options) -> list[dict]:  # pylint: disable=too-many-locals, too-many-branches, too-many-statements
+    def parse(self, **options: Any) -> list[dict]:  # pylint: disable=too-many-locals, too-many-branches, too-many-statements
         """
-        Функция для парсинга HTML содержимого сообщений Email с вакансиями, возвращает словарь с результатами парсинга
+        Extract the vacancies from the HTML of a letter
+        Извлекает вакансии из HTML письма
+
+        Args:
+            options: `html` - HTML of the letter
+        Returns:
+            Attributes of each vacancy by attribute ID, and 'message_parsing_error'
         """
 
         parsed_vacancies_data: list[dict] = []
-        html = options.get('html', None)  # type(html) == str
+        html = options.get('html', None)
         if not html:
             return parsed_vacancies_data
         # Create a BeautifulSoup object for parsing the HTML page with the job posting text
@@ -305,20 +344,20 @@ class EmailVacancyParserVer0(MessageParser):  # pylint: disable=too-few-public-m
                 parsed_data[VacancyAttrs.POSITION.attr_id] = position_url_tag.get_text(strip=True)
                 # URL находится в атрибуте href
                 parsed_data[VacancyAttrs.URL.attr_id] = get_real_url(position_url_tag.get('href'))
-            # Извлечение названия компании
+            # Company name / Извлечение названия компании
             sel = sels.company_selector
             company_tag = message_part.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
             company_text = company_tag.get_text(strip=True) if company_tag else ''
             if company_text:
                 parsed_data[VacancyAttrs.COMPANY.attr_id] = remove_repl(company_text,
                                                                         config.email_vacancy_repls.pos_comp)
-            # Извлечение локации компании, опыта работы, информации о зарплате
+            # Location, experience and salary / Извлечение локации компании, опыта работы, зарплаты
             sel = sels.location_experience_salary_selector
             location_experience_salary_tag = message_part.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
             tag_text = location_experience_salary_tag.get_text(strip=True) if location_experience_salary_tag else ''
             salary_text = ''
-            if tag_text:
-                # Извлечение информации о зарплате
+            if tag_text and location_experience_salary_tag:
+                # Salary / Извлечение информации о зарплате
                 sel = sels.salary_selector
                 salary_tag = location_experience_salary_tag.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
                 if salary_tag:
@@ -329,7 +368,7 @@ class EmailVacancyParserVer0(MessageParser):  # pylint: disable=too-few-public-m
                         parsed_data[VacancyAttrs.SALARY_FROM.attr_id] = salary_min
                     if salary_max:
                         parsed_data[VacancyAttrs.SALARY_TO.attr_id] = salary_max
-                # Удаляем зарплату из общего текста, чтобы получить чистую Локацию/Опыт
+                # Remove the salary to leave the location and experience / Убираем зарплату, остаются локация и опыт
                 tag_text = tag_text.replace(salary_text, '').strip()
                 # Extracting a company location and experience requirements / Извлечение локации компании, опыта работы
                 parts = [part.strip() for part in tag_text.split('·') if part.strip()]
@@ -344,7 +383,7 @@ class EmailVacancyParserVer0(MessageParser):  # pylint: disable=too-few-public-m
                     del parsed_data[VacancyAttrs.LOCATION.attr_id]
                 if experience := str_to_numeric(remove_repl(experience_text, config.web_vacancy_repls.experience)):
                     parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = experience
-            # Извлекаем описание вакансии, которое содержится в первом теге <p> после таблицы с основными данными
+            # Description: the first <p> after the main table / Описание: первый <p> после таблицы с основными данными
             sel = sels.job_desc_prev_selector
             job_desc_prev_tag = message_part.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
             if job_desc_prev_tag:
@@ -361,20 +400,25 @@ class EmailVacancyParserVer0(MessageParser):  # pylint: disable=too-few-public-m
         return parsed_vacancies_data
 
 
-class EmailVacancyParserVer1(MessageParser):  # pylint: disable=too-few-public-methods
+class EmailVacancyParserVer1(MessageParser):
     """
-    Класс для парсинга HTML содержимого сообщений Email с вакансиями, возвращает словарь с результатами парсинга
-    Формат сообщений после 2025-01-24
+    Parser of vacancy letters of the format used after 24.01.2025
+    Парсер писем с вакансиями в формате, действующем после 24.01.2025
     """
 
-    def parse(self, **options) -> list[dict]:  # pylint: disable=too-many-locals, too-many-branches, too-many-statements
+    def parse(self, **options: Any) -> list[dict]:  # pylint: disable=too-many-locals, too-many-branches, too-many-statements
         """
-        Функция для парсинга HTML содержимого сообщений Email с вакансиями, возвращает словарь с результатами парсинга
-        Формат сообщений после 2025-01-24
+        Extract the vacancies from the HTML of a letter
+        Извлекает вакансии из HTML письма
+
+        Args:
+            options: `html` - HTML of the letter
+        Returns:
+            Attributes of each vacancy by attribute ID, and 'message_parsing_error'
         """
 
         parsed_vacancies_data: list[dict] = []
-        html = options.get('html', None)  # type(html) == str
+        html = options.get('html', None)
         if not html:
             return parsed_vacancies_data
         # Create a BeautifulSoup object for parsing the HTML page with the job posting text
@@ -394,7 +438,7 @@ class EmailVacancyParserVer1(MessageParser):  # pylint: disable=too-few-public-m
                 parsed_data[VacancyAttrs.POSITION.attr_id] = position_url_tag.get_text(strip=True)
                 # URL находится в атрибуте href
                 parsed_data[VacancyAttrs.URL.attr_id] = get_real_url(position_url_tag.get('href'))
-            # Извлечение информации о зарплате
+            # Salary / Извлечение информации о зарплате
             salary_tag = message_part.select_one(sels.salary_selector)
             salary_text = ''
             if salary_tag:
@@ -404,7 +448,7 @@ class EmailVacancyParserVer1(MessageParser):  # pylint: disable=too-few-public-m
                     parsed_data[VacancyAttrs.SALARY_FROM.attr_id] = salary_min
                 if salary_max:
                     parsed_data[VacancyAttrs.SALARY_TO.attr_id] = salary_max
-            # Извлечение названия компании по заданному селектору
+            # Company name by the selector / Извлечение названия компании по селектору
             sel = sels.company_div_selector
             company_div_tag = message_part.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
             if company_div_tag:
@@ -412,7 +456,7 @@ class EmailVacancyParserVer1(MessageParser):  # pylint: disable=too-few-public-m
                 company_span_tag = company_div_tag.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
                 if company_span_tag:
                     parsed_data[VacancyAttrs.COMPANY.attr_id] = company_span_tag.get_text(strip=True)
-            # Получение деталей вакансии (опыт, английский, формат работы, локация)
+            # Details: experience, English, work format, location / Детали: опыт, английский, формат работы, локация
             sel = sels.experience_lingvo_worktype_location_selector
             details_tag = message_part.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
             if details_tag:
@@ -436,7 +480,7 @@ class EmailVacancyParserVer1(MessageParser):  # pylint: disable=too-few-public-m
                     # Extracting candidate locations / Извлечение локации соискателей
                     parsed_data[VacancyAttrs.CANDIDATE_LOCATIONS.attr_id] = remove_repl(parts[3],
                                                                                         repls.candidate_locations)
-            # Извлекаем описание вакансии
+            # Description / Извлекаем описание вакансии
             sel = sels.job_desc_prev_selector
             job_desc_prev_tag = message_part.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
             if job_desc_prev_tag:
@@ -444,7 +488,7 @@ class EmailVacancyParserVer1(MessageParser):  # pylint: disable=too-few-public-m
                 if job_desc_prev_text:
                     parsed_data[VacancyAttrs.JOB_DESC_PREV.attr_id] = (
                         remove_repl(job_desc_prev_text, config.email_vacancy_repls.job_desc_prev))
-            # Извлекаем параметры подписки
+            # Subscription / Извлекаем параметры подписки
             sel = sels.subscription_selector
             subscription_tag = message_part.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
             if subscription_tag:
@@ -462,19 +506,27 @@ class EmailVacancyParserVer1(MessageParser):  # pylint: disable=too-few-public-m
         return parsed_vacancies_data
 
 
-class WebVacancyParser(MessageParser):  # pylint: disable=too-few-public-methods
+class WebVacancyParser(MessageParser):
     """
-    Класс для парсинга объявления о вакансии с сайта, возвращает словарь с результатами парсинга
+    Parser of a vacancy page of the site
+    Парсер страницы вакансии на сайте
     """
 
-    def parse(self, **options) -> dict:  # pylint: disable=too-many-locals, too-many-branches, too-many-statements
+    def parse(self, **options: Any) -> dict:  # pylint: disable=too-many-locals, too-many-branches, too-many-statements
         """
-        Класс для парсинга объявления о вакансии с сайта, возвращает словарь с результатами парсинга
+        Extract the vacancy attributes from the HTML of its page
+        Извлекает атрибуты вакансии из HTML ее страницы
+
+        Args:
+            options: `html` - HTML of the page
+        Returns:
+            Attributes by attribute ID and 'web_parsing_error', empty without HTML
         """
 
-        def table_parsing(two_col_table) -> dict:
+        def table_parsing(two_col_table: Tag) -> dict[str, str]:
             """
-            Парсинг таблицы с двумя колонками
+            Read a two-column table into a dictionary
+            Читает таблицу из двух колонок в словарь
             """
             result_dict = {}
             for table_row in two_col_table.find_all('tr') or []:
@@ -484,33 +536,33 @@ class WebVacancyParser(MessageParser):  # pylint: disable=too-few-public-methods
             return result_dict
 
         parsed_data: dict[int | str, str | int | float | None] = {}
-        html = options.get('html', None)  # type(html) == str
+        html = options.get('html', None)
         if not html:
             return parsed_data
         soup = BeautifulSoup(html, 'lxml')
         sels = config.web_vacancy_sel
         repls = config.web_vacancy_repls
-        # Извлечение позиции
+        # Position / Извлечение позиции
         position_tag = soup.select_one(sels.position_selector)
         if position_tag:
             nested_span = position_tag.find('span')
             if nested_span:
                 nested_span.decompose()
             parsed_data[VacancyAttrs.POSITION.attr_id] = html_to_text(position_tag.get_text(strip=True))
-        # Extracting company
+        # Company / Компания
         company_tag = soup.select_one(sels.company_selector)
         if company_tag:
             parsed_data[VacancyAttrs.COMPANY.attr_id] = html_to_text(company_tag.get_text(strip=True))
-        # Extracting job description
+        # Job description / Описание вакансии
         sel = sels.job_desc_selector
         job_desc_tag = soup.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
         if job_desc_tag:
             parsed_data[VacancyAttrs.JOB_DESC.attr_id] = html_to_text(str(job_desc_tag))
-        # Extracting URL
+        # URL of the vacancy / URL вакансии
         sel = sels.url_selector
         url_tag = soup.find(sel.tag, **attr_checker(sel.attr_name, sel.attr_value))
         if url_tag:
-            parsed_data[VacancyAttrs.URL.attr_id] = url_tag['href'].split('-', 1)[0]
+            parsed_data[VacancyAttrs.URL.attr_id] = str(url_tag['href']).split('-', 1)[0]
         # Инициализируем список заметок / Initializing the notes list
         notes = []
         # Extracting tech stack / Извлечение технического стека
@@ -550,26 +602,26 @@ class WebVacancyParser(MessageParser):  # pylint: disable=too-few-public-methods
             lingvo_table = table_parsing(lingvo_tag)
             lingvo.update(lingvo_table)
         if lingvo:
-            # Извлекаем отдельно уровень знания английского языка
+            # The English level is taken separately / Уровень английского извлекаем отдельно
             if lingvo.get('English'):
                 lingvo_list.append(remove_repl(lingvo.pop('English'), repls.lingvo))
             if lingvo.get('Англійська'):
                 lingvo_list.append(remove_repl(lingvo.pop('Англійська'), repls.lingvo))
-            # Требования к остальным языкам записываем в заметки
+            # Other languages go to notes / Требования к остальным языкам записываем в заметки
             for language, skill in lingvo.items():
                 notes.append(remove_repl(f'{language}: {skill}', repls.notes))
-        # Job card processing
+        # Job card processing / Разбор карточки вакансии
         employment = []
         salary_text = ''
         job_card_tag = soup.select_one(sels.job_card_selector)
         if job_card_tag:
             all_ul_tag = job_card_tag.find_all('ul', recursive=False)
             if len(all_ul_tag) == 3:
-                # Блок № 1. Требования вакансии
+                # Block 1: requirements / Блок № 1. Требования вакансии
                 requirements = []
                 ul_tag = all_ul_tag[0]
                 all_li_tag = ul_tag.find_all('li')
-                # Выбираем основную и дополнительную информацию из каждого тега в список
+                # Collect the main and extra information of each item / Собираем основную и дополнительную информацию
                 for index, li_tag in enumerate(all_li_tag or []):
                     info_tag = li_tag.find('strong')
                     if info_tag:
@@ -580,7 +632,7 @@ class WebVacancyParser(MessageParser):  # pylint: disable=too-few-public-methods
                         note_tag = li_tag.find('small')  # примечания отправляем в заметки
                         if note_tag:
                             notes.append(note_tag.get_text(strip=True))
-                # Обрабатываем информацию о зарплате из второй строки, если она там есть и удаляем эту строку из списка
+                # A salary in the second line is parsed and removed / Зарплату из второй строки разбираем и убираем
                 if len(requirements) >= 2 and requirements[1].find('$') != -1:
                     # Extracting salary information / Извлечение информации о зарплате
                     salary_text = requirements[1]
@@ -590,27 +642,27 @@ class WebVacancyParser(MessageParser):  # pylint: disable=too-few-public-methods
                     if salary_max:
                         parsed_data[VacancyAttrs.SALARY_TO.attr_id] = salary_max
                     del requirements[1]
-                # Обрабатываем информацию из списка требований
+                # The list of requirements / Разбор списка требований
                 for index, req_str in enumerate(requirements.copy()):
                     match index:
-                        case 0:  # Experience
+                        case 0:  # Experience / Опыт
                             experience = re.search(config.regex_patterns.numeric,
-                                                   remove_repl(req_str, repls.experience))
+                                                   remove_repl(req_str, repls.experience) or '')
                             if experience:
                                 parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = str_to_numeric(experience[0])
-                        case 1:  # Work format
+                        case 1:  # Work format / Формат работы
                             employment.append(remove_repl(req_str, repls.employment))
-                        case 2:  # Candidate locations
+                        case 2:  # Candidate locations / Локации кандидатов
                             parsed_data[VacancyAttrs.CANDIDATE_LOCATIONS.attr_id] = (
                                 remove_repl(req_str, repls.candidate_locations))
-                        case 3:  # Lingvo
+                        case 3:  # Languages / Языки
                             lingvo_in_card = remove_repl(req_str, repls.lingvo)
                             if lingvo_in_card in ChainMap(*repls.lingvo.repl).keys():
                                 lingvo_list.append(lingvo_in_card)
                             else:
                                 notes.append(lingvo_in_card)
                                 lingvo_in_card = None
-                        case _:  # Other requirements go to notes
+                        case _:  # Other requirements go to notes / Прочие требования - в заметки
                             notes.append(req_str)
                 # Блок № 2. Требования к навыкам / Filling in the skills table from card
                 ul_tag = all_ul_tag[1]
@@ -620,21 +672,21 @@ class WebVacancyParser(MessageParser):  # pylint: disable=too-few-public-methods
                 tech_stack_tag = ul_tag.find('table')
                 if tech_stack_tag:
                     tech_stack.update(table_parsing(tech_stack_tag))
-                # Блок № 3. Характеристики компании
+                # Block 3: the company / Блок № 3. Характеристики компании
                 ul_tag = all_ul_tag[2]
                 all_li_tag = ul_tag.find_all('li')
                 for index, li_tag in enumerate(all_li_tag or []):
                     match index:
-                        case 0:  # Work format
+                        case 0:  # Work format / Формат работы
                             employment.append(
                                 remove_repl(html_to_text(li_tag.get_text(strip=True)), repls.employment))
-                        case 1:  # Domain
+                        case 1:  # Domain / Сфера
                             parsed_data[VacancyAttrs.DOMAIN.attr_id] = remove_repl(
                                 html_to_text(li_tag.get_text(strip=True)), repls.domain)
-                        case 2:  # Company type
+                        case 2:  # Company type / Тип компании
                             parsed_data[VacancyAttrs.COMPANY_TYPE.attr_id] = remove_repl(
                                 html_to_text(li_tag.get_text(strip=True)), repls.company_type)
-                        case 3:  # Company offices
+                        case 3:  # Company offices / Офисы компании
                             li_tag_text = html_to_text(li_tag.get_text(strip=True))
                             for remove_sign in repls.offices.remove:
                                 if li_tag_text.find(remove_sign) != -1:
@@ -642,7 +694,7 @@ class WebVacancyParser(MessageParser):  # pylint: disable=too-few-public-methods
                                     li_tag_text = ''
                             if li_tag_text:
                                 notes.append(li_tag_text)
-                        case _:  # Other characteristics go to notes
+                        case _:  # Other characteristics go to notes / Прочие сведения - в заметки
                             notes.append(html_to_text(li_tag.get_text(strip=True)))
         if tech_stack:
             parsed_data[VacancyAttrs.TECH_STACK.attr_id] = ', '.join(sorted(tech_stack.keys()))
@@ -668,7 +720,8 @@ class WebVacancyParser(MessageParser):  # pylint: disable=too-few-public-methods
 
 def tg_detect_message_type(msg_text: str) -> MessageTypes:
     """
-    Определяет тип сообщения Telegram по его тексту
+    Detect the type of a Telegram message by the signatures in its text
+    Определяет тип сообщения Telegram по сигнатурам в тексте
     """
     result = MessageTypes.TG_UNKNOWN
     for config_type_name in config.tg_messages_signs.model_fields.keys():
@@ -682,21 +735,25 @@ def tg_detect_message_type(msg_text: str) -> MessageTypes:
 
 def email_detect_message_type(email_html: str) -> MessageTypes:
     """
-    Определяет тип Email сообщения по его HTML или тексту
+    Detect the type of a letter by the tags of its HTML
+    Определяет тип письма по тегам его HTML
     """
 
     result = MessageTypes.EMAIL_UNKNOWN
     soup = BeautifulSoup(email_html, 'lxml')
     for vacancy_signs in config.email_messages_signs.vacancy:
         if soup.find_all(vacancy_signs.tag, **attr_checker(vacancy_signs.attr_name, vacancy_signs.attr_value)):
-            # if soup.find_all(vacancy_signs.tag, style=get_style_checker(vacancy_signs.attr_value)):
             result = MessageTypes.EMAIL_VACANCY
     return result
 
 
 def remove_repl(text: str | None, patterns: Repls) -> str | None:
     """
-    Замена текста по шаблону или удаление служебных символов и ненужных фрагментов текста
+    Replace a text that matches a known variant and remove the unnecessary fragments
+    Заменяет текст, совпавший с известным вариантом, и убирает лишние фрагменты
+
+    Returns:
+        The cleaned text, or None if the source text is empty
     """
     if text is None or text.strip() == '':
         return None
@@ -709,9 +766,13 @@ def remove_repl(text: str | None, patterns: Repls) -> str | None:
     return text.strip()
 
 
-def get_salary(salary_str: str) -> tuple[int | None, int | None]:
+def get_salary(salary_str: str) -> tuple[float | None, float | None]:
     """
-    Извлекает информацию о заработной плате по шаблону
+    Extract a salary range or a single salary from the end of a string
+    Извлекает вилку или одну сумму зарплаты из конца строки
+
+    Returns:
+        Lower and upper bounds, both None if there is no salary
     """
     salary_from = salary_to = None
     matching = re.search(fr'{config.regex_patterns.salary_range}\Z', salary_str)
@@ -729,11 +790,13 @@ def get_salary(salary_str: str) -> tuple[int | None, int | None]:
 
 def get_real_url(mandrillapp_url: str) -> str | None:
     """
-    Извлекает реальный URL из трекинговой ссылки Mandrillapp
+    Extract the real address from a Mandrill tracking link, cut at the first hyphen
+    Извлекает настоящий адрес из ссылки отслеживания Mandrill, обрезая по первому дефису
+
     Args:
-        mandrillapp_url: Полная ссылка вида https://mandrillapp.com/track/click/...?p=...
+        mandrillapp_url: Link like https://mandrillapp.com/track/click/...?p=...
     Returns:
-        Реальный URL или None, если не удалось извлечь
+        The real address, or the link itself if the address cannot be extracted
     """
     result = mandrillapp_url
     try:
@@ -741,7 +804,7 @@ def get_real_url(mandrillapp_url: str) -> str | None:
         parsed = urllib.parse.urlparse(mandrillapp_url)
         params = urllib.parse.parse_qs(parsed.query)
         if 'p' in params:
-            # Получаем значение параметра p
+            # Value of the `p` parameter / Значение параметра p
             base64_data = params['p'][0]
             # Корректируем padding для base64. Base64 строка должна быть кратна 4
             missing_padding = len(base64_data) % 4
@@ -762,7 +825,6 @@ def get_real_url(mandrillapp_url: str) -> str | None:
             if inner_json_str:
                 # Извлекаем реальный URL, декодируем экранированные слэши, убираем параметры отслеживания
                 inner_json = json.loads(inner_json_str)
-                # result = inner_json.get('url', '').replace('\\/', '/').split('/?', 1)[0]
                 result = inner_json.get('url', '').replace('\\/', '/').split('-', 1)[0]
     except (ValueError, KeyError, json.JSONDecodeError, binascii.Error) as e:
         print(f'Unable to retrieve URL from {mandrillapp_url[:100]}...: {e}')
@@ -771,22 +833,36 @@ def get_real_url(mandrillapp_url: str) -> str | None:
 
 def attr_checker(attr_name: str, required_attrs: list[str]) -> dict:
     """
-    Универсальная функция для проверки наличия заданных значений style и class в атрибутах тега.
-    Нечувствительна к регистру и порядку значений.
+    Build a search condition for BeautifulSoup: the tag attribute holds all the required values
+    Строит условие поиска для BeautifulSoup: атрибут тега содержит все требуемые значения
+
+    Args:
+        attr_name: Attribute name; for 'style' and 'class' the case and the order of values do not matter
+        required_attrs: Values that must be present
+    Returns:
+        Keyword argument for `find` and `find_all`
     """
     if attr_name.lower() == 'style':
 
         def checker(value: Any) -> Any:
+            """
+            Check that all the styles are present
+            Проверяет, что есть все стили
+            """
             if not value:
                 return False
-            # Разбиваем значения в строке стиля на отдельные стили
+            # Split the style string / Разбиваем строку стиля на отдельные стили
             styles = [stl.strip().lower() for stl in value.split(';') if stl.strip()]
-            # Проверяем, что все заданные стили есть
+            # All the styles are present / Все заданные стили есть
             return all(req_stl in styles for req_stl in required_attrs)
 
     elif attr_name.lower() in ('class', 'class_'):
 
         def checker(value: Any) -> Any:
+            """
+            Check that all the classes are present
+            Проверяет, что есть все классы
+            """
             if not value:
                 return False
             # class_ в виде списка, разбиваем значения на отдельные классы
@@ -794,12 +870,16 @@ def attr_checker(attr_name: str, required_attrs: list[str]) -> dict:
                 classes = [clss.lower() for clss in value]
             else:
                 classes = [clss.lower() for clss in value.split()]
-            # Проверяем, что все заданные классы есть
+            # All the classes are present / Все заданные классы есть
             return all(req_clss.lower() in classes for req_clss in required_attrs)
 
     else:
 
         def checker(value: Any) -> Any:
+            """
+            Check that all the substrings are present
+            Проверяет, что есть все подстроки
+            """
             if not value:
                 return False
             return all(req_val in str(value) for req_val in required_attrs)
@@ -808,9 +888,17 @@ def attr_checker(attr_name: str, required_attrs: list[str]) -> dict:
     return {key: checker}
 
 
-def get_parsing_error(parsed_data: dict, parsed_field_ids: list, salary_text: str, ) -> str | None:
+def get_parsing_error(parsed_data: dict, parsed_field_ids: list[int], salary_text: str) -> str | None:
     """
-    Подсчет успешно распарсенных полей / Counting successfully parsed fields
+    Describe the fields that were not parsed; the salary is expected only if its text has a "$"
+    Описывает неразобранные поля; зарплата ожидается, только если в ее тексте есть "$"
+
+    Args:
+        parsed_field_ids: Expected attribute IDs, the salary ones are removed from the list if not expected
+        parsed_data: Parsed attributes by ID
+        salary_text: Source text of the salary, may be empty
+    Returns:
+        The names of the lost fields, or None if all are parsed
     """
 
     if salary_text.find('$') == -1:
@@ -821,13 +909,11 @@ def get_parsing_error(parsed_data: dict, parsed_field_ids: list, salary_text: st
     unsuccessfully_parsed_fields = [field_id for field_id in parsed_field_ids if parsed_data.get(field_id) is None]
     error_report = None
     if unsuccessfully_parsed_fields:
-        unsuccessfully_parsed_fields = [VacancyAttrs.get_name_by_id(attr_id) for attr_id in
-                                        unsuccessfully_parsed_fields.copy()]
-        if len(unsuccessfully_parsed_fields) == 1:
-            error_report = unsuccessfully_parsed_fields[0]
+        names = [VacancyAttrs.get_name_by_id(attr_id) for attr_id in unsuccessfully_parsed_fields]
+        if len(names) == 1:
+            error_report = names[0]
         else:
-            error_report = (f'{len(unsuccessfully_parsed_fields)} | {len(parsed_field_ids)},'
-                            f' {', '.join(unsuccessfully_parsed_fields)}')
+            error_report = f'{len(names)} | {len(parsed_field_ids)}, {', '.join(names)}'
     return error_report
 
 
