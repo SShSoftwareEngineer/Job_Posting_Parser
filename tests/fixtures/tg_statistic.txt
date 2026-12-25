@@ -1,0 +1,12 @@
+Statistics on Djinni for the query **Харьков**:
+
+Jobs for 30 days: 66
+Candidates online: 302
+Salary range: $1500-3000
+Applications per job posting: 9.2
+
+https://djinni.co/jobs/tg_search?keywords=%D0%A5%D0%B0%D1%80%D1%8C%D0%BA%D0%BE%D0%B2
+
+Weekly activity:
+Jobs: +7
+Candidates: +0
