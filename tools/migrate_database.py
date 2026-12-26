@@ -8,7 +8,6 @@ the saved pages are parsed again. Run from the project root:
 Запускать из корня проекта (команда выше)
 """
 
-import importlib
 import io
 import sqlite3
 import sys
@@ -20,7 +19,8 @@ from typing import Any
 
 from tqdm import tqdm
 
-from configs.config import GlobalConst, MessageSources, MessageTypes, VacancyAttrs
+from configs.config import MessageSources, MessageTypes, VacancyAttrs
+from database_handler import DatabaseHandler
 from parsers import TgVacancyParser, WebVacancyParser, clean_email_html, clean_email_text, email_vacancy_parser
 from utils import normalize_vacancy_url, vacancy_hash
 
@@ -35,11 +35,9 @@ def create_schema(target: Path) -> None:
     Создает пустую базу нынешней схемы
     """
 
-    # The import opens the database, so the path is set first / Импорт открывает базу, поэтому путь задается раньше
-    GlobalConst.database_file = target
-    handler = importlib.import_module('database_handler').DatabaseHandler()
-    handler.session.close()
-    handler.engine.dispose()
+    handler = DatabaseHandler()
+    handler.open(target)
+    handler.close()
 
 
 def insert(database: sqlite3.Connection, table: str, row: dict) -> None:

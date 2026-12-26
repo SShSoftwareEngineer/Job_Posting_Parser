@@ -77,13 +77,13 @@ Note that the application writes to the database, logs in to your accounts and r
 poetry run pytest --cov
 ```
 
-96 tests, 84% line coverage of the application and tools (25 December 2026). Telegram, IMAP and HTTP are replaced by
+98 tests, 85% line coverage of the application and tools (26 December 2026). Telegram, IMAP and HTTP are replaced by
 stubs, so no accounts or network are needed. GitHub Actions runs pytest, pylint and mypy on Ubuntu and Windows.
 
 ## Known limitations
 
-- Pages are requested 10 at a time without pauses, and the site answers part of the requests with status 429. Such
-  pages are requested again on the next run; there are no retries within a run.
+- Pages are requested one by one with a one second pause, so a large batch takes a while. The limit of the site is not
+  known: at its first status 429 the download stops, and the other pages are requested on the next run.
 - Parsing depends on the markup of the site and of the letters. When it changes, selectors and rules have to be updated.
 - One user, console only.
 

@@ -8,7 +8,7 @@ import http
 import sys
 import urllib.parse
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
@@ -300,30 +300,22 @@ async def fetch_html(session: aiohttp.ClientSession, url: str) -> dict:
     return result
 
 
-async def fetch_all(urls: Sequence[str],
-                    max_concurrent: int = GlobalConst.max_concurrent_requests) -> list[dict]:
+async def fetch_pages(urls: Sequence[str], handle: Callable[[dict], bool]) -> None:
     """
-    Get the HTML of several pages with a limit on simultaneous requests
-    Получает HTML нескольких страниц с ограничением числа одновременных запросов
+    Request pages one by one with a pause between them and hand over every answer at once
+    Запрашивает страницы по одной с паузой между запросами и сразу передает каждый ответ
 
-    Returns:
-        Results of `fetch_html` in the order of the URLs
+    Args:
+        handle: Takes a result of `fetch_html`, False stops the requests
+        urls: Addresses of the pages
     """
 
-    semaphore = asyncio.Semaphore(max_concurrent)
-    headers = {'User-Agent': GlobalConst.user_agent}
-
-    async def fetch_with_sem(_session: aiohttp.ClientSession, url: str) -> dict:
-        """
-        Get a page when the limit allows it
-        Получает страницу, когда позволяет ограничение
-        """
-        async with semaphore:
-            return await fetch_html(_session, url)
-
-    async with aiohttp.ClientSession(headers=headers) as http_session:
-        tasks = [fetch_with_sem(http_session, url) for url in urls]
-        return await asyncio.gather(*tasks)
+    async with aiohttp.ClientSession(headers={'User-Agent': GlobalConst.user_agent}) as http_session:
+        for number, url in enumerate(urls):
+            if number:
+                await asyncio.sleep(GlobalConst.request_delay_seconds)
+            if not handle(await fetch_html(http_session, url)):
+                break
 
 
 def describes_other_vacancy(saved_html: str, received_html: str) -> bool:
@@ -373,8 +365,10 @@ def save_page(url: str, status: int, html: str, item_counter: Counter) -> None:
 
 def web_vacancy_fetching(messages_counter: Counter) -> Counter:
     """
-    Download the vacancy pages that have not been received yet
-    Скачивает страницы вакансий, которые еще не получены
+    Download the vacancy pages that have not been received yet. Every page is saved in its own transaction,
+    the download stops when the site refuses further requests
+    Скачивает страницы вакансий, которые еще не получены. Каждая страница сохраняется своей транзакцией,
+    загрузка прекращается, когда сайт отказывает в следующих запросах
 
     Returns:
         The message counter, updated
@@ -386,15 +380,31 @@ def web_vacancy_fetching(messages_counter: Counter) -> Counter:
                                             VacancyWeb.status_code.notin_([http.HTTPStatus.NOT_FOUND,
                                                                            http.HTTPStatus.OK])), ).distinct()
     # Only addresses of vacancies are requested / Запрашиваются только адреса вакансий
-    urls = [url for url in db_handler.session.execute(stmt).scalars().all() if normalize_vacancy_url(url) == url]
-    # Retrieving HTML of vacancy pages / Получаем HTML страниц вакансий
-    web_vacancies = asyncio.run(fetch_all(urls))
-    for web_vacancy in web_vacancies:
-        # Replace status code for blocked requests with 429 / Заменяем код статус для заблокированных запросов на 429
-        if 'Your IP address' in web_vacancy['html'] and 'has been blocked' in web_vacancy['html']:
-            web_vacancy['status'] = http.HTTPStatus.TOO_MANY_REQUESTS  # 429 IP blocked
-        with isolated(f'Web page {web_vacancy['url']}', messages_counter) as item_counter:
-            save_page(web_vacancy['url'], web_vacancy['status'], web_vacancy['html'], item_counter)
+    with db_handler.session.begin():
+        urls = [url for url in db_handler.session.execute(stmt).scalars().all() if normalize_vacancy_url(url) == url]
+    desc = 'Downloading vacancy pages'
+    with tqdm(total=len(urls), desc=desc, ncols=80 + len(desc)) as progress:
+
+        def save_answer(web_vacancy: dict) -> bool:
+            """
+            Save one answer, False if the site refuses further requests
+            Сохраняет один ответ, False - если сайт отказывает в следующих запросах
+            """
+            # Replace status code for blocked requests with 429
+            # Заменяем код статус для заблокированных запросов на 429
+            if 'Your IP address' in web_vacancy['html'] and 'has been blocked' in web_vacancy['html']:
+                web_vacancy['status'] = http.HTTPStatus.TOO_MANY_REQUESTS  # 429 IP blocked
+            with db_handler.session.begin():
+                with isolated(f'Web page {web_vacancy['url']}', messages_counter) as item_counter:
+                    save_page(web_vacancy['url'], web_vacancy['status'], web_vacancy['html'], item_counter)
+            progress.update()
+            return bool(web_vacancy['status'] != http.HTTPStatus.TOO_MANY_REQUESTS)
+
+        # Retrieving HTML of vacancy pages / Получаем HTML страниц вакансий
+        asyncio.run(fetch_pages(urls, save_answer))
+        # The pages not requested stay for the next run / Незапрошенные страницы остаются на следующий запуск
+        if left := len(urls) - progress.n:
+            messages_counter.update({'WEB_URL left for later': left})
     return messages_counter
 
 
@@ -457,6 +467,9 @@ def main() -> None:
 
     # Loading confidential Telegram API parameters / Загрузка конфиденциальных параметров Telegram API
     private_settings = load_private_settings()
+    # Opening the database before any login, so that its problems show up at once
+    # База открывается до входа куда-либо, чтобы ее проблемы были видны сразу
+    db_handler.open()
     # Initializing the message counter for all types / Инициализация счетчика сообщений всех типов
     messages_counter: Counter[str] = Counter()
 
@@ -481,8 +494,7 @@ def main() -> None:
 
     # Receiving, processing, and storing new job postings from the website in the database
     # Получение, обработка и сохранение в базе данных новых сообщений о вакансиях с сайта
-    with db_handler.session.begin():
-        messages_counter = web_vacancy_fetching(messages_counter)
+    messages_counter = web_vacancy_fetching(messages_counter)
     with db_handler.session.begin():
         parse_from_date = None
         # Set a date to parse the pages again / Для повторного разбора страниц задать дату

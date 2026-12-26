@@ -5,7 +5,7 @@ Constants of the application: paths, limits and enumerations
 
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum, StrEnum
+from enum import Enum
 from pathlib import Path
 
 
@@ -21,12 +21,11 @@ class GlobalConst:
     database_file = Path('database') / 'job_archive.db'  # SQLite file name / Имя файла SQLite базы данных
     # Telegram session file (a secret) / Файл сессии Telegram (секрет)
     session_file = Path('configs') / '.session'
-    excel_file = 'exported_data.xlsx'  # Exported MS Excel file name / Имя экспортируемого файла MS Excel
     parse_config_file = Path('config.toml')  # Configuration data file / Имя файла конфигурации
     timeout_seconds = 10  # Timeout for HTTP requests in seconds / Таймаут для HTTP запросов в секундах
-    # Maximum number of concurrent HTTP requests
-    # Максимальное количество одновременных HTTP запросов
-    max_concurrent_requests = 10
+    # Pause between page requests in seconds, so that the site does not block them
+    # Пауза между запросами страниц в секундах, чтобы сайт их не блокировал
+    request_delay_seconds = 1.0
     # User-Agent for HTTP requests / User-Agent для HTTP запросов
     user_agent = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
                   'Chrome/58.0.3029.110 Safari/537.3')
@@ -97,23 +96,6 @@ class MessageTypes(Enum):
         return result
 
 
-class HttpStatusCodes(Enum):
-    """
-    HTTP status codes
-    Коды состояния HTTP
-    """
-    OK = 200
-    NOCONTENT = 204
-    BADREQUEST = 400
-    UNAUTHORIZED = 401
-    FORBIDDEN = 403
-    NOTFOUND = 404
-    TOOMANYREQUESTS = 429
-    INTERNALSERVERERROR = 500
-    BADGATEWAY = 502
-    SERVICEUNAVAILABLE = 503
-
-
 class TableNames(Enum):
     """
     Names of the database tables
@@ -129,17 +111,6 @@ class TableNames(Enum):
     SERVICE = 'service'
     MESSAGE_SOURCE = 'message_sources'
     MESSAGE_TYPE = 'message_types'
-
-    # # View for create vacancies list
-    # create_vacancy_final = 'create_vacancy_final'
-
-    @staticmethod
-    def get_table_names() -> list[str]:
-        """
-        Names of all the tables
-        Имена всех таблиц
-        """
-        return [item.value for item in TableNames]
 
 
 class VacancyAttrs(Enum):
@@ -189,37 +160,6 @@ class VacancyAttrs(Enum):
                 result = item.name.lower()
         return result
 
-
-class ReportLabel(StrEnum):
-    """
-    Captions of the report counters
-    Подписи счетчиков отчета
-    """
-
-    EMAIL_MESS = "Email messages received"
-    EMAIL_RAW = "Email RAW messages processed"
-    EMAIL_RAW_ADD = "Email RAW messages added"
-    EMAIL_RAW_UPD = "Email RAW messages updated"
-    EMAIL_VAC = "Email vacancy messages processed"
-    EMAIL_VAC_ADD = "Email vacancy messages added"
-    EMAIL_VAC_UPD = "Email vacancy messages updated"
-    EMAIL_VAC_ERR = "Email vacancy parsing errors"
-    EMAIL_URL_ADD = "Email vacancy URL added"
-    EMAIL_URL_UPD = "Email vacancy URL updated"
-    TG_MESS = "Telegram messages received"
-    TG_RAW = "Telegram RAW vacancy messages processed"
-    TG_VAC = "Telegram Vacancy messages processed"
-    TG_STAT = "Telegram Statistic messages processed"
-    TG_SERV = "Telegram Service messages processed"
-    TG_ERR = "Telegram message parsing errors"
-    TG_URL_ADD = "Telegram vacancy URL added"
-    TG_URL_UPD = "Telegram vacancy URL updated"
-    WEB_VAC = "Web vacancy processed"
-    WEB_ERR = "Web vacancy parsing errors"
-
-
-# WEB_URL updated       30
-# WEB_VACANCY_PARSED    30
 
 if __name__ == '__main__':
     pass

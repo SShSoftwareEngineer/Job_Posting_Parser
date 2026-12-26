@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from configs.config import GlobalConst
 from tools.migrate_database import migrate
 from utils import vacancy_hash
 
@@ -29,7 +28,7 @@ CREATE TABLE service (id INTEGER PRIMARY KEY);
 """
 
 
-def test_migration(tmp_path: Path, sample: Callable[[str], str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_migration(tmp_path: Path, sample: Callable[[str], str]) -> None:
     """
     A lost link is restored, the values get their sources, the old file is not changed
     Потерянная ссылка восстанавливается, значения получают источники, старый файл не меняется
@@ -50,7 +49,6 @@ def test_migration(tmp_path: Path, sample: Callable[[str], str], monkeypatch: py
         old.execute('INSERT INTO vacancy_data_vacancies_links VALUES (1, 7)')
         old.commit()
     before = source.read_bytes()
-    monkeypatch.setattr(GlobalConst, 'database_file', tmp_path / 'unused.db')
     report = migrate(source, target)
     assert (report['vacancies'], report['links restored']) == (2, 1)
     with closing(sqlite3.connect(target)) as new:

@@ -42,7 +42,7 @@ SQLite (SQLAlchemy). Консольное приложение для одног
   `telegram_handler.py`, `email_handler.py`, `config_handler.py`, `utils.py`.
 - `tools/migrate_database.py` - разовый перенос БД на нынешнюю схему (создает новый файл).
 - `tools/telegram_qr_login.py` - разовый вход в Telegram по QR для создания или обновления `configs/.session`.
-- Импорт `database_handler` сразу открывает БД в текущем каталоге (и создает ее, если файла нет).
+- БД открывает `db_handler.open()` из `main()` (и создает файл, если его нет), импорт `database_handler` ее не трогает.
 - Два формата писем, граница - 24.01.2025 (`EmailVacancyParserVer0` и `Ver1`).
 - Представление `vacancy_final` пересоздается из `database_handler.py` при каждом открытии БД. Им пользуются: не
   ломать колонки.

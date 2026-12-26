@@ -48,8 +48,8 @@ start.
 | `tools/` | One-time scripts |
 | `tests/` | pytest tests and sample messages in `tests/fixtures/` |
 
-Importing `database_handler` opens the database at once and creates the file if there is none. The tests replace the
-path before the import, see `tests/conftest.py`.
+Importing `database_handler` does not touch the database: `db_handler.open()`, called from `main()`, opens it and
+creates the file if there is none. The tests open a temporary file for every test, see `tests/conftest.py`.
 
 ## Processing
 
@@ -57,7 +57,9 @@ path before the import, see `tests/conftest.py`.
    statistics, service.
 2. **Email.** The same for letters. There are two letter formats, the boundary is 24 January 2025
    (`EmailVacancyParserVer0` and `EmailVacancyParserVer1`).
-3. **Page download.** Addresses without a status, or with a status other than 200 and 404, are requested.
+3. **Page download.** Addresses without a status, or with a status other than 200 and 404, are requested one by one,
+   with a pause of `request_delay_seconds`. Every page is saved in its own transaction. The download stops at the first
+   status 429.
 4. **Page parsing.** New and changed pages are parsed, and the attributes are saved to all vacancies of the page. To
    parse older pages again, set `parse_from_date` in `main()`.
 
