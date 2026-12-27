@@ -229,7 +229,7 @@ def email_messages_processing(  # pylint: disable=too-many-locals
             # Parsing the raw Email message / Парсим исходное Email сообщение
             raw_parsing_data = EmailRawParser().parse(email_uid=email_uid, email_body=message)
             # Saving the raw message to the database / Сохраняем исходное сообщение в базе данных
-            # The UID goes to the search condition only / UID идет только в условие поиска
+            # Removing unnecessary fields from parsing data / Убираем из данных парсинга ненужные поля
             filter_fields = {'email_uid': raw_parsing_data.pop('email_uid')}
             db_raw_message, added = db_handler.upsert_record(RawMessage, filter_fields, raw_parsing_data)
             # Обновляем счетчик типов сообщений / Updating the message types counter

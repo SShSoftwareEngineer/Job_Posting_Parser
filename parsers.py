@@ -10,6 +10,7 @@ import re
 import urllib.parse
 from abc import ABC, abstractmethod
 from collections import ChainMap
+from dataclasses import dataclass, field
 from datetime import datetime
 from email import message_from_bytes, policy
 from email.message import EmailMessage
@@ -155,14 +156,17 @@ class TgVacancyParser(MessageParser):
             Attributes by attribute ID and 'message_parsing_error', None if the text is not a vacancy
         """
 
+        # Извлечение строк с необходимой информацией / Extracting lines with the necessary information
         strings = vacancy_text.split('\n')
         if len(strings) < 2:
             return None  # A single line is not a vacancy / Одна строка - не вакансия
         requirements_line = self.strip_markup(strings[1])
         parsed_data: dict[int | str, str | int | float | None] = {}
-        # Extracting the vacancy description / Извлечение описания вакансии
+        # Extracting the vacancy description /Извлечение описания вакансии
         parsed_data[VacancyAttrs.JOB_DESC_PREV.attr_id] = '\n'.join(strings[2:-2] if len(strings) > 4 else [])
+        # Extracting the position and company name / Извлечение позиции, названия компании
         self.parse_position_line(self.strip_markup(strings[0]), parsed_data)
+        # Extracting the company location and experience requirements / Извлечение локации компании, опыта работы
         location_omitted = self.parse_requirements_line(requirements_line, parsed_data)
         # Extracting full vacancy text URL on the website / Извлечение URL вакансии на сайте
         matching_url = re.search(config.regex_patterns.url, vacancy_text)
@@ -202,6 +206,7 @@ class TgVacancyParser(MessageParser):
         if not text:
             return []
         # Разделение текста сообщения Telegram с несколькими вакансиями на отдельные части по двойным переносам строк
+        # Process each part of the text / Обработка каждой части текста сообщения
         vacancies = (self.parse_vacancy(part.strip()) for part in self.vacancy_split(text))
         return [vacancy for vacancy in vacancies if vacancy is not None]
 
@@ -315,6 +320,7 @@ class EmailRawParser(MessageParser):
             return {}
         # Получаем объект сообщения электронной почты (email.message.Message или EmailMessage)
         email_message = message_from_bytes(email_body[b'RFC822'], policy=policy.default)
+        # Extract the text / Извлекаем текст
         date = parse_date_string(email_message['Date'])
         parsed_data: dict[str, Any] = {'email_uid': email_uid,
                                        'message_id': None,
@@ -398,7 +404,11 @@ class EmailVacancyParser(MessageParser):
         html = options.get('html', None)
         if not html:
             return parsed_vacancies_data
-        for card in self.find_cards(BeautifulSoup(html, 'lxml')):
+        # Create a BeautifulSoup object for parsing the HTML page with the job posting text
+        # Создаем объект BeautifulSoup для парсинга HTML-страницы с текстом вакансии
+        soup = BeautifulSoup(html, 'lxml')
+        # Обработка каждой части HTML сообщения с вакансией
+        for card in self.find_cards(soup):
             parsed_data, salary_text = self.parse_card(card)
             # Подсчет успешно распарсенных полей / Counting successfully parsed fields
             parsed_data['message_parsing_error'] = get_parsing_error(parsed_data, list(self.expected_fields),
@@ -423,6 +433,7 @@ class EmailVacancyParserVer0(EmailVacancyParser):
         Карточки по первому из селекторов-разделителей, который что-то находит
         """
 
+        # Разделение HTML сообщения с несколькими вакансиями на отдельные части по заданному тегу и стилю
         for splitter in config.email_vacancy_sel_0.splitter_selectors:
             if cards := find_all_by(soup, splitter):
                 return cards
@@ -450,6 +461,7 @@ class EmailVacancyParserVer0(EmailVacancyParser):
         salary_text = salary_tag.get_text(strip=True) if salary_tag else ''
         set_salary(parsed_data, salary_text)
         # Remove the salary to leave the location and experience / Убираем зарплату, остаются локация и опыт
+        # Extracting a company location and experience requirements / Извлечение локации компании, опыта работы
         parts = [part.strip() for part in line.replace(salary_text, '').strip().split('·')]
         # The mark of a product company is neither a location nor experience
         # Отметка о продуктовой компании - не локация и не опыт
@@ -473,11 +485,13 @@ class EmailVacancyParserVer0(EmailVacancyParser):
 
         sels = config.email_vacancy_sel_0
         parsed_data: dict[int | str, str | int | float | None] = {}
+        # Извлечение позиции и URL
         self.add_position(find_by(card, sels.position_url_selector), parsed_data)
         # Company name / Извлечение названия компании
         company_tag = find_by(card, sels.company_selector)
         if company_tag and (company := company_tag.get_text(strip=True)):
             parsed_data[VacancyAttrs.COMPANY.attr_id] = remove_repl(company, config.email_vacancy_repls.pos_comp)
+        # Location, experience and salary / Извлечение локации компании, опыта работы, зарплаты
         salary_text = self.parse_location_experience_salary(card, parsed_data)
         # Description: the first <p> after the main table / Описание: первый <p> после таблицы с основными данными
         self.add_description(find_by(card, sels.job_desc_prev_selector), parsed_data)
@@ -502,6 +516,7 @@ class EmailVacancyParserVer1(EmailVacancyParser):
         Находит карточки вакансий письма
         """
 
+        # Разделение HTML сообщения с несколькими вакансиями на отдельные части по заданному тегу и стилю
         return find_all_by(soup, config.email_vacancy_sel_1.splitter_selector)
 
     @staticmethod
@@ -544,12 +559,15 @@ class EmailVacancyParserVer1(EmailVacancyParser):
                     str_to_numeric(remove_repl(matching.group(1), repls.experience)))
                 if matching.group(1) is None and matching.group(2) is not None:
                     parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = 0
-        # English level, work format, candidate locations / Уровень языка, формат работы, локация соискателей
-        for part, attr, part_repls in ((parts[1], VacancyAttrs.LINGVO, repls.lingvo),
-                                       (parts[2], VacancyAttrs.EMPLOYMENT, repls.employment),
-                                       (parts[3], VacancyAttrs.CANDIDATE_LOCATIONS, repls.candidate_locations)):
-            if part:
-                parsed_data[attr.attr_id] = remove_repl(part, part_repls)
+        if parts[1]:
+            # Extracting the lingvo level / Извлечение уровня знания языка
+            parsed_data[VacancyAttrs.LINGVO.attr_id] = remove_repl(parts[1], repls.lingvo)
+        if parts[2]:
+            # Extracting work format / Извлечение формата работы
+            parsed_data[VacancyAttrs.EMPLOYMENT.attr_id] = remove_repl(parts[2], repls.employment)
+        if parts[3]:
+            # Extracting candidate locations / Извлечение локации соискателей
+            parsed_data[VacancyAttrs.CANDIDATE_LOCATIONS.attr_id] = remove_repl(parts[3], repls.candidate_locations)
 
     def parse_card(self, card: Tag) -> tuple[dict, str]:
         """
@@ -562,13 +580,17 @@ class EmailVacancyParserVer1(EmailVacancyParser):
 
         sels = config.email_vacancy_sel_1
         parsed_data: dict[int | str, str | int | float | None] = {}
+        # Извлечение позиции и URL
         self.add_position(card.select_one(sels.position_url_selector), parsed_data)
         # Salary / Извлечение информации о зарплате
         salary_tag = card.select_one(sels.salary_selector)
         salary_text = salary_tag.get_text(strip=True) if salary_tag else ''
         set_salary(parsed_data, salary_text)
+        # Company name by the selector / Извлечение названия компании по селектору
         self.parse_company(card, parsed_data)
+        # Details: experience, English, work format, location / Детали: опыт, английский, формат работы, локация
         self.parse_details(card, parsed_data)
+        # Description / Извлекаем описание вакансии
         self.add_description(find_by(card, sels.job_desc_prev_selector), parsed_data)
         # Subscription / Извлекаем параметры подписки
         subscription_tag = find_by(card, sels.subscription_selector)
@@ -578,13 +600,273 @@ class EmailVacancyParserVer1(EmailVacancyParser):
         return parsed_data, salary_text
 
 
+@dataclass
+class PageData:
+    """
+    What the blocks of a vacancy page give; several blocks add to the same field
+    Что дают блоки страницы вакансии; в одно поле добавляют несколько блоков
+    """
+
+    attributes: dict[int | str, str | int | float | None] = field(default_factory=dict)
+    # Инициализируем список заметок / Initializing the notes list
+    notes: list[str] = field(default_factory=list)
+    tech_stack: dict[str, str] = field(default_factory=dict)
+    lingvo: list[str] = field(default_factory=list)
+    employment: list[str] = field(default_factory=list)
+    # Whether the page states them at all / Указаны ли они на странице вообще
+    has_skills_block: bool = False
+    has_languages: bool = False
+
+
 class WebVacancyParser(MessageParser):
     """
     Parser of a vacancy page of the site
     Парсер страницы вакансии на сайте
     """
 
-    def parse(self, **options: Any) -> dict:  # pylint: disable=too-many-locals, too-many-branches, too-many-statements
+    @staticmethod
+    def parse_header(soup: BeautifulSoup, data: PageData) -> None:
+        """
+        Take the position, company, description and address of a vacancy
+        Берет позицию, компанию, описание и адрес вакансии
+        """
+
+        sels = config.web_vacancy_sel
+        # Position / Извлечение позиции
+        position_tag = soup.select_one(sels.position_selector)
+        if position_tag:
+            # Badges and the salary stand inside the title / Пометки и зарплата стоят внутри заголовка
+            for extra_tag in position_tag.select(sels.position_extra_selector):
+                extra_tag.decompose()
+            data.attributes[VacancyAttrs.POSITION.attr_id] = html_to_text(position_tag.get_text(strip=True))
+        # Company / Компания
+        company_tag = soup.select_one(sels.company_selector)
+        if company_tag:
+            data.attributes[VacancyAttrs.COMPANY.attr_id] = html_to_text(company_tag.get_text(strip=True))
+        elif soup.title and (position := data.attributes.get(VacancyAttrs.POSITION.attr_id)):
+            # A page without the company block names it in the title of the window
+            # Страница без блока компании называет ее в заголовке окна
+            title_pattern = re.escape(str(position)) + sels.title_company_pattern
+            if matching := re.match(title_pattern, soup.title.get_text(strip=True)):
+                data.attributes[VacancyAttrs.COMPANY.attr_id] = matching.group(1)
+        # Job description / Описание вакансии
+        job_desc_tag = find_by(soup, sels.job_desc_selector)
+        if job_desc_tag:
+            data.attributes[VacancyAttrs.JOB_DESC.attr_id] = html_to_text(str(job_desc_tag))
+        # URL of the vacancy / URL вакансии
+        url_tag = find_by(soup, sels.url_selector)
+        if url_tag:
+            data.attributes[VacancyAttrs.URL.attr_id] = normalize_vacancy_url(str(url_tag.get('href') or ''))
+
+    @staticmethod
+    def parse_tech_stack(soup: BeautifulSoup, data: PageData) -> None:
+        """
+        Take the skills of the page outside the job card
+        Берет навыки со страницы вне карточки вакансии
+        """
+
+        sels = config.web_vacancy_sel
+        # Extracting tech stack / Извлечение технического стека
+        tech_stack_h2 = soup.find(lambda tag: tag.name == 'h2' and any(
+            ['skills' in tag.get_text().lower(), 'досвід' in tag.get_text().lower()]))
+        tech_stack_tag = tech_stack_h2.find_next('table') if tech_stack_h2 else None
+        if tech_stack_tag:
+            data.tech_stack.update(table_parsing(tech_stack_tag))
+        more_tech_stack_div = find_by(soup, sels.more_tech_stack_selector)
+        more_tech_stack_tag = more_tech_stack_div.find_next('table') if more_tech_stack_div else None
+        if more_tech_stack_tag:
+            data.tech_stack.update(table_parsing(more_tech_stack_tag))
+        second_tech_stack = soup.select(sels.second_tech_stack_selector)
+        # Some pages have no block of skills at all / На части страниц блока навыков нет совсем
+        data.has_skills_block = bool(tech_stack_tag or second_tech_stack)
+        if second_tech_stack:
+            second_tech_stack_list = second_tech_stack[0].get_text(strip=True).split(', ')
+            second_tech_stack_dict = dict.fromkeys(second_tech_stack_list, '')
+            # Merge dictionaries, first dictionary has higher priority
+            data.tech_stack = second_tech_stack_dict | data.tech_stack
+        # Удаляем сведения о языках, случайно попавшие в технический стек
+        data.tech_stack.pop('English', None)
+        data.tech_stack.pop('Ukrainian', None)
+        data.tech_stack.pop('Russian', None)
+        for tech, skill in data.tech_stack.items():
+            if skill and (note := remove_repl(f'{tech}: {skill}', config.web_vacancy_repls.notes)):
+                data.notes.append(note)
+
+    @staticmethod
+    def parse_languages(soup: BeautifulSoup, data: PageData) -> None:
+        """
+        Take the language requirements of the page outside the job card
+        Берет требования к языкам со страницы вне карточки вакансии
+        """
+
+        repls = config.web_vacancy_repls
+        # Filling the lingvo level / Заполнение уровня знания языка
+        lingvo_h2 = soup.find(lambda tag: tag.name == 'h2' and any(
+            ['language' in tag.get_text().lower(), 'мовами' in tag.get_text().lower()]))
+        lingvo_tag = lingvo_h2.find_next('table') if lingvo_h2 else None
+        lingvo = table_parsing(lingvo_tag) if lingvo_tag else {}
+        data.has_languages = bool(lingvo)
+        if lingvo:
+            # The English level is taken separately / Уровень английского извлекаем отдельно
+            for english in ('English', 'Англійська'):
+                if lingvo.get(english) and (level := remove_repl(lingvo.pop(english), repls.lingvo)):
+                    data.lingvo.append(level)
+            # Other languages go to notes / Требования к остальным языкам записываем в заметки
+            for language, skill in lingvo.items():
+                if note := remove_repl(f'{language}: {skill}', repls.notes):
+                    data.notes.append(note)
+
+    @staticmethod
+    def collect_requirements(ul_tag: Tag, data: PageData) -> list[str]:
+        """
+        Read the items of the requirements list and take their notes
+        Читает пункты списка требований и забирает примечания к ним
+        """
+
+        requirements: list[str] = []
+        all_li_tag = ul_tag.find_all('li')
+        # Collect the main and extra information of each item / Собираем основную и дополнительную информацию
+        for index, li_tag in enumerate(all_li_tag or []):
+            info_tag = li_tag.find('strong')
+            if info_tag:
+                info_tag_text = html_to_text(info_tag.get_text(strip=True))
+                if info_tag_text and info_tag_text not in requirements:
+                    requirements.append(info_tag_text)
+            if index in [0, 3]:  # 0 - Experience, 3 - Lingvo
+                note_tag = li_tag.find('small')  # примечания отправляем в заметки
+                if note_tag:
+                    data.notes.append(note_tag.get_text(strip=True))
+        return requirements
+
+    def parse_card_requirements(self, ul_tag: Tag, data: PageData) -> str:
+        """
+        Take the requirements and the salary from the first block of the job card
+        Берет требования и зарплату из первого блока карточки вакансии
+
+        Returns:
+            The source text of the salary, may be empty
+        """
+
+        repls = config.web_vacancy_repls
+        requirements = self.collect_requirements(ul_tag, data)
+        salary_text = ''
+        # A salary in the second line is parsed and removed / Зарплату из второй строки разбираем и убираем
+        if len(requirements) >= 2 and requirements[1].find('$') != -1:
+            # Extracting salary information / Извлечение информации о зарплате
+            salary_text = requirements[1]
+            set_salary(data.attributes, salary_text)
+            del requirements[1]
+        # The list of requirements / Разбор списка требований
+        for index, req_str in enumerate(requirements):
+            match index:
+                case 0:  # Experience / Опыт
+                    experience = re.search(config.regex_patterns.numeric,
+                                           remove_repl(req_str, repls.experience) or '')
+                    if experience:
+                        data.attributes[VacancyAttrs.EXPERIENCE.attr_id] = str_to_numeric(experience[0])
+                case 1:  # Work format / Формат работы
+                    if work_format := remove_repl(req_str, repls.employment):
+                        data.employment.append(work_format)
+                case 2:  # Candidate locations / Локации кандидатов
+                    data.attributes[VacancyAttrs.CANDIDATE_LOCATIONS.attr_id] = (
+                        remove_repl(req_str, repls.candidate_locations))
+                case 3:  # Languages / Языки
+                    self.add_card_language(req_str, data)
+                case _:  # Other requirements go to notes / Прочие требования - в заметки
+                    data.notes.append(req_str)
+        return salary_text
+
+    @staticmethod
+    def add_card_language(requirement: str, data: PageData) -> None:
+        """
+        Add the language level of the job card, an unknown text goes to notes
+        Добавляет уровень языка из карточки вакансии, незнакомый текст идет в заметки
+        """
+
+        repls = config.web_vacancy_repls
+        lingvo_in_card = remove_repl(requirement, repls.lingvo)
+        if lingvo_in_card in ChainMap(*repls.lingvo.repl).keys():
+            data.lingvo.append(str(lingvo_in_card))
+            data.has_languages = True
+        elif lingvo_in_card:
+            data.notes.append(lingvo_in_card)
+
+    @staticmethod
+    def parse_card_skills(ul_tag: Tag, data: PageData) -> None:
+        """
+        Take the main technology and the skills from the second block of the job card
+        Берет основную технологию и навыки из второго блока карточки вакансии
+        """
+
+        main_tech_tag = ul_tag.select_one(config.web_vacancy_sel.main_tech_selector)
+        if main_tech_tag:
+            data.attributes[VacancyAttrs.MAIN_TECH.attr_id] = html_to_text(main_tech_tag.get_text(strip=True))
+        tech_stack_tag = ul_tag.find('table')
+        if tech_stack_tag:
+            data.has_skills_block = True
+            data.tech_stack.update(table_parsing(tech_stack_tag))
+
+    @staticmethod
+    def add_offices(offices_text: str, data: PageData) -> None:
+        """
+        Add the offices of the company, another text in their place goes to notes
+        Добавляет офисы компании, другой текст на их месте идет в заметки
+        """
+
+        repls = config.web_vacancy_repls
+        for remove_sign in repls.offices.remove:
+            if offices_text.find(remove_sign) != -1:
+                data.attributes[VacancyAttrs.OFFICES.attr_id] = remove_repl(offices_text, repls.offices)
+                offices_text = ''
+        if offices_text:
+            data.notes.append(offices_text)
+
+    def parse_card_company(self, ul_tag: Tag, data: PageData) -> None:
+        """
+        Take the characteristics of the company from the third block of the job card
+        Берет характеристики компании из третьего блока карточки вакансии
+        """
+
+        repls = config.web_vacancy_repls
+        all_li_tag = ul_tag.find_all('li')
+        for index, li_tag in enumerate(all_li_tag or []):
+            item_text = html_to_text(li_tag.get_text(strip=True))
+            match index:
+                case 0:  # Work format / Формат работы
+                    if work_format := remove_repl(item_text, repls.employment):
+                        data.employment.append(work_format)
+                case 1:  # Domain / Сфера
+                    data.attributes[VacancyAttrs.DOMAIN.attr_id] = remove_repl(item_text, repls.domain)
+                case 2:  # Company type / Тип компании
+                    data.attributes[VacancyAttrs.COMPANY_TYPE.attr_id] = remove_repl(item_text, repls.company_type)
+                case 3:  # Company offices / Офисы компании
+                    self.add_offices(item_text, data)
+                case _:  # Other characteristics go to notes / Прочие сведения - в заметки
+                    data.notes.append(item_text)
+
+    def parse_job_card(self, soup: BeautifulSoup, data: PageData) -> str:
+        """
+        Take the attributes from the three blocks of the job card
+        Берет атрибуты из трех блоков карточки вакансии
+
+        Returns:
+            The source text of the salary, may be empty
+        """
+
+        # Job card processing / Разбор карточки вакансии
+        job_card_tag = soup.select_one(config.web_vacancy_sel.job_card_selector)
+        all_ul_tag = job_card_tag.find_all('ul', recursive=False) if job_card_tag else []
+        if len(all_ul_tag) != 3:
+            return ''
+        # Block 1: requirements / Блок № 1. Требования вакансии
+        salary_text = self.parse_card_requirements(all_ul_tag[0], data)
+        # Блок № 2. Требования к навыкам / Filling in the skills table from card
+        self.parse_card_skills(all_ul_tag[1], data)
+        # Block 3: the company / Блок № 3. Характеристики компании
+        self.parse_card_company(all_ul_tag[2], data)
+        return salary_text
+
+    def parse(self, **options: Any) -> dict:
         """
         Extract the vacancy attributes from the HTML of its page
         Извлекает атрибуты вакансии из HTML ее страницы
@@ -595,192 +877,24 @@ class WebVacancyParser(MessageParser):
             Attributes by attribute ID and 'web_parsing_error', empty without HTML
         """
 
-        def table_parsing(two_col_table: Tag) -> dict[str, str]:
-            """
-            Read a two-column table into a dictionary
-            Читает таблицу из двух колонок в словарь
-            """
-            result_dict = {}
-            for table_row in two_col_table.find_all('tr') or []:
-                table_cols = table_row.find_all('td')
-                if len(table_cols) == 2:
-                    result_dict.update({table_cols[0].get_text(strip=True): table_cols[1].get_text(strip=True)})
-            return result_dict
-
-        parsed_data: dict[int | str, str | int | float | None] = {}
         html = options.get('html', None)
         if not html:
-            return parsed_data
+            return {}
         soup = BeautifulSoup(html, 'lxml')
-        sels = config.web_vacancy_sel
-        repls = config.web_vacancy_repls
-        # Position / Извлечение позиции
-        position_tag = soup.select_one(sels.position_selector)
-        if position_tag:
-            # Badges and the salary stand inside the title / Пометки и зарплата стоят внутри заголовка
-            for extra_tag in position_tag.select(sels.position_extra_selector):
-                extra_tag.decompose()
-            parsed_data[VacancyAttrs.POSITION.attr_id] = html_to_text(position_tag.get_text(strip=True))
-        # Company / Компания
-        company_tag = soup.select_one(sels.company_selector)
-        if company_tag:
-            parsed_data[VacancyAttrs.COMPANY.attr_id] = html_to_text(company_tag.get_text(strip=True))
-        elif soup.title and (position := parsed_data.get(VacancyAttrs.POSITION.attr_id)):
-            # A page without the company block names it in the title of the window
-            # Страница без блока компании называет ее в заголовке окна
-            title_pattern = re.escape(str(position)) + sels.title_company_pattern
-            if matching := re.match(title_pattern, soup.title.get_text(strip=True)):
-                parsed_data[VacancyAttrs.COMPANY.attr_id] = matching.group(1)
-        # Job description / Описание вакансии
-        job_desc_tag = find_by(soup, sels.job_desc_selector)
-        if job_desc_tag:
-            parsed_data[VacancyAttrs.JOB_DESC.attr_id] = html_to_text(str(job_desc_tag))
-        # URL of the vacancy / URL вакансии
-        url_tag = find_by(soup, sels.url_selector)
-        if url_tag:
-            parsed_data[VacancyAttrs.URL.attr_id] = normalize_vacancy_url(str(url_tag.get('href') or ''))
-        # Инициализируем список заметок / Initializing the notes list
-        notes: list[str] = []
-        # Extracting tech stack / Извлечение технического стека
-        tech_stack = {}
-        tech_stack_h2 = soup.find(lambda tag: tag.name == 'h2' and any(
-            ['skills' in tag.get_text().lower(), 'досвід' in tag.get_text().lower()]))
-        tech_stack_tag = tech_stack_h2.find_next('table') if tech_stack_h2 else None
-        if tech_stack_tag:
-            tech_stack.update(table_parsing(tech_stack_tag))
-        more_tech_stack_div = find_by(soup, sels.more_tech_stack_selector)
-        more_tech_stack_tag = more_tech_stack_div.find_next('table') if more_tech_stack_div else None
-        if more_tech_stack_tag:
-            tech_stack.update(table_parsing(more_tech_stack_tag))
-        second_tech_stack = soup.select(sels.second_tech_stack_selector)
-        # Some pages have no block of skills at all / На части страниц блока навыков нет совсем
-        has_skills_block = bool(tech_stack_tag or second_tech_stack)
-        if second_tech_stack:
-            second_tech_stack_list = second_tech_stack[0].get_text(strip=True).split(', ')
-            second_tech_stack_dict = dict.fromkeys(second_tech_stack_list, '')
-            tech_stack = second_tech_stack_dict | tech_stack  # Merge dictionaries, first dictionary has higher priority
-        # Удаляем сведения о языках, случайно попавшие в технический стек
-        tech_stack.pop('English', None)
-        tech_stack.pop('Ukrainian', None)
-        tech_stack.pop('Russian', None)
-        if tech_stack:
-            for tech, skill in tech_stack.items():
-                if skill and (note := remove_repl(f'{tech}: {skill}', repls.notes)):
-                    notes.append(note)
-        # Filling the lingvo level / Заполнение уровня знания языка
-        lingvo = {}
-        lingvo_list: list[str] = []
-        lingvo_table = None
-        lingvo_in_card = None
-        lingvo_h2 = soup.find(lambda tag: tag.name == 'h2' and any(
-            ['language' in tag.get_text().lower(), 'мовами' in tag.get_text().lower()]))
-        lingvo_tag = lingvo_h2.find_next('table') if lingvo_h2 else None
-        if lingvo_tag:
-            lingvo_table = table_parsing(lingvo_tag)
-            lingvo.update(lingvo_table)
-        if lingvo:
-            # The English level is taken separately / Уровень английского извлекаем отдельно
-            for english in ('English', 'Англійська'):
-                if lingvo.get(english) and (level := remove_repl(lingvo.pop(english), repls.lingvo)):
-                    lingvo_list.append(level)
-            # Other languages go to notes / Требования к остальным языкам записываем в заметки
-            for language, skill in lingvo.items():
-                if note := remove_repl(f'{language}: {skill}', repls.notes):
-                    notes.append(note)
-        # Job card processing / Разбор карточки вакансии
-        employment: list[str] = []
-        salary_text = ''
-        job_card_tag = soup.select_one(sels.job_card_selector)
-        if job_card_tag:
-            all_ul_tag = job_card_tag.find_all('ul', recursive=False)
-            if len(all_ul_tag) == 3:
-                # Block 1: requirements / Блок № 1. Требования вакансии
-                requirements = []
-                ul_tag = all_ul_tag[0]
-                all_li_tag = ul_tag.find_all('li')
-                # Collect the main and extra information of each item / Собираем основную и дополнительную информацию
-                for index, li_tag in enumerate(all_li_tag or []):
-                    info_tag = li_tag.find('strong')
-                    if info_tag:
-                        info_tag_text = html_to_text(info_tag.get_text(strip=True))
-                        if info_tag_text and info_tag_text not in requirements:
-                            requirements.append(info_tag_text)
-                    if index in [0, 3]:  # 0 - Experience, 3 - Lingvo
-                        note_tag = li_tag.find('small')  # примечания отправляем в заметки
-                        if note_tag:
-                            notes.append(note_tag.get_text(strip=True))
-                # A salary in the second line is parsed and removed / Зарплату из второй строки разбираем и убираем
-                if len(requirements) >= 2 and requirements[1].find('$') != -1:
-                    # Extracting salary information / Извлечение информации о зарплате
-                    salary_text = requirements[1]
-                    set_salary(parsed_data, salary_text)
-                    del requirements[1]
-                # The list of requirements / Разбор списка требований
-                for index, req_str in enumerate(requirements.copy()):
-                    match index:
-                        case 0:  # Experience / Опыт
-                            experience = re.search(config.regex_patterns.numeric,
-                                                   remove_repl(req_str, repls.experience) or '')
-                            if experience:
-                                parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = str_to_numeric(experience[0])
-                        case 1:  # Work format / Формат работы
-                            if work_format := remove_repl(req_str, repls.employment):
-                                employment.append(work_format)
-                        case 2:  # Candidate locations / Локации кандидатов
-                            parsed_data[VacancyAttrs.CANDIDATE_LOCATIONS.attr_id] = (
-                                remove_repl(req_str, repls.candidate_locations))
-                        case 3:  # Languages / Языки
-                            lingvo_in_card = remove_repl(req_str, repls.lingvo)
-                            if lingvo_in_card in ChainMap(*repls.lingvo.repl).keys():
-                                lingvo_list.append(str(lingvo_in_card))
-                            else:
-                                if lingvo_in_card:
-                                    notes.append(lingvo_in_card)
-                                lingvo_in_card = None
-                        case _:  # Other requirements go to notes / Прочие требования - в заметки
-                            notes.append(req_str)
-                # Блок № 2. Требования к навыкам / Filling in the skills table from card
-                ul_tag = all_ul_tag[1]
-                main_tech_tag = ul_tag.select_one(sels.main_tech_selector)
-                if main_tech_tag:
-                    parsed_data[VacancyAttrs.MAIN_TECH.attr_id] = html_to_text(main_tech_tag.get_text(strip=True))
-                tech_stack_tag = ul_tag.find('table')
-                if tech_stack_tag:
-                    has_skills_block = True
-                    tech_stack.update(table_parsing(tech_stack_tag))
-                # Block 3: the company / Блок № 3. Характеристики компании
-                ul_tag = all_ul_tag[2]
-                all_li_tag = ul_tag.find_all('li')
-                for index, li_tag in enumerate(all_li_tag or []):
-                    match index:
-                        case 0:  # Work format / Формат работы
-                            if work_format := remove_repl(html_to_text(li_tag.get_text(strip=True)),
-                                                          repls.employment):
-                                employment.append(work_format)
-                        case 1:  # Domain / Сфера
-                            parsed_data[VacancyAttrs.DOMAIN.attr_id] = remove_repl(
-                                html_to_text(li_tag.get_text(strip=True)), repls.domain)
-                        case 2:  # Company type / Тип компании
-                            parsed_data[VacancyAttrs.COMPANY_TYPE.attr_id] = remove_repl(
-                                html_to_text(li_tag.get_text(strip=True)), repls.company_type)
-                        case 3:  # Company offices / Офисы компании
-                            li_tag_text = html_to_text(li_tag.get_text(strip=True))
-                            for remove_sign in repls.offices.remove:
-                                if li_tag_text.find(remove_sign) != -1:
-                                    parsed_data[VacancyAttrs.OFFICES.attr_id] = remove_repl(li_tag_text, repls.offices)
-                                    li_tag_text = ''
-                            if li_tag_text:
-                                notes.append(li_tag_text)
-                        case _:  # Other characteristics go to notes / Прочие сведения - в заметки
-                            notes.append(html_to_text(li_tag.get_text(strip=True)))
-        if tech_stack:
-            parsed_data[VacancyAttrs.TECH_STACK.attr_id] = ', '.join(sorted(tech_stack.keys()))
-        if lingvo_list:
-            parsed_data[VacancyAttrs.LINGVO.attr_id] = ', '.join(sorted(set(lingvo_list)))
-        if employment:
-            parsed_data[VacancyAttrs.EMPLOYMENT.attr_id] = ', '.join(employment)
-        if notes:
-            parsed_data[VacancyAttrs.NOTES.attr_id] = '\n'.join(sorted(set(notes)))
+        data = PageData()
+        self.parse_header(soup, data)
+        self.parse_tech_stack(soup, data)
+        self.parse_languages(soup, data)
+        salary_text = self.parse_job_card(soup, data)
+        parsed_data = data.attributes
+        if data.tech_stack:
+            parsed_data[VacancyAttrs.TECH_STACK.attr_id] = ', '.join(sorted(data.tech_stack.keys()))
+        if data.lingvo:
+            parsed_data[VacancyAttrs.LINGVO.attr_id] = ', '.join(sorted(set(data.lingvo)))
+        if data.employment:
+            parsed_data[VacancyAttrs.EMPLOYMENT.attr_id] = ', '.join(data.employment)
+        if data.notes:
+            parsed_data[VacancyAttrs.NOTES.attr_id] = '\n'.join(sorted(set(data.notes)))
         # Подсчет успешно распарсенных полей / Counting successfully parsed fields
         parsed_field_ids = [VacancyAttrs.POSITION.attr_id, VacancyAttrs.COMPANY.attr_id,
                             VacancyAttrs.JOB_DESC.attr_id, VacancyAttrs.URL.attr_id,
@@ -789,12 +903,26 @@ class WebVacancyParser(MessageParser):
                             VacancyAttrs.LINGVO.attr_id, VacancyAttrs.EMPLOYMENT.attr_id,
                             VacancyAttrs.DOMAIN.attr_id, VacancyAttrs.COMPANY_TYPE.attr_id,
                             VacancyAttrs.MAIN_TECH.attr_id, VacancyAttrs.TECH_STACK.attr_id, ]
-        if not lingvo_table and not lingvo_in_card:
+        if not data.has_languages:
             parsed_field_ids.remove(VacancyAttrs.LINGVO.attr_id)
-        if not has_skills_block:
+        if not data.has_skills_block:
             parsed_field_ids.remove(VacancyAttrs.TECH_STACK.attr_id)
         parsed_data['web_parsing_error'] = get_parsing_error(parsed_data, parsed_field_ids, salary_text)
         return parsed_data
+
+
+def table_parsing(two_col_table: Tag) -> dict[str, str]:
+    """
+    Read a two-column table into a dictionary
+    Читает таблицу из двух колонок в словарь
+    """
+
+    result_dict = {}
+    for table_row in two_col_table.find_all('tr') or []:
+        table_cols = table_row.find_all('td')
+        if len(table_cols) == 2:
+            result_dict.update({table_cols[0].get_text(strip=True): table_cols[1].get_text(strip=True)})
+    return result_dict
 
 
 def tg_detect_message_type(msg_text: str) -> MessageTypes:
