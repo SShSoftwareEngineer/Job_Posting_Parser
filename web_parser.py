@@ -120,10 +120,13 @@ class WebVacancyParser(MessageParser):
             ['language' in tag.get_text().lower(), 'мовами' in tag.get_text().lower()]))
         lingvo_tag = lingvo_h2.find_next('table') if lingvo_h2 else None
         lingvo = table_parsing(lingvo_tag) if lingvo_tag else {}
-        data.has_languages = bool(lingvo)
+        english_names = ('English', 'Англійська')
+        # Only English is a level to take, other languages are not lost without it
+        # Уровень берется только для английского, без него другие языки не считаются потерей
+        data.has_languages = any(lingvo.get(english) for english in english_names)
         if lingvo:
             # The English level is taken separately / Уровень английского извлекаем отдельно
-            for english in ('English', 'Англійська'):
+            for english in english_names:
                 if lingvo.get(english) and (level := remove_repl(lingvo.pop(english), repls.lingvo)):
                     data.lingvo.append(level)
             # Other languages go to notes / Требования к остальным языкам записываем в заметки
