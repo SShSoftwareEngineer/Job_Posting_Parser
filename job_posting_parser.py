@@ -82,6 +82,15 @@ def save_attributes(vacancy: Vacancy, attributes: dict, source: MessageSources) 
                 vacancy.data_links.remove(link)
 
 
+def source_prefix(source: MessageSources) -> str:
+    """
+    Name of a message source in the report
+    Название источника сообщений в отчете
+    """
+
+    return 'TG' if source == MessageSources.TELEGRAM else source.name
+
+
 def save_vacancy(db_raw_message: RawMessage, data_hash: str, parsing_data: dict, source: MessageSources,
                  item_counter: Counter) -> None:
     """
@@ -96,7 +105,7 @@ def save_vacancy(db_raw_message: RawMessage, data_hash: str, parsing_data: dict,
         source: Telegram or email
     """
 
-    prefix = 'TG' if source == MessageSources.TELEGRAM else source.name
+    prefix = source_prefix(source)
     url = parsing_data.pop(VacancyAttrs.URL.attr_id, None)
     # Creating or finding a job vacancy object / Создаем или получаем объект вакансии
     db_vacancy, added = db_handler.upsert_record(
@@ -116,8 +125,134 @@ def save_vacancy(db_raw_message: RawMessage, data_hash: str, parsing_data: dict,
     save_attributes(db_vacancy, parsing_data, source)
 
 
-def telegram_messages_processing(  # pylint: disable=too-many-locals
-        tg_client: TelegramClient, bot_name: str, from_first: bool, messages_counter: Counter) -> Counter:
+def last_message_date(source: MessageSources, from_first: bool) -> datetime:
+    """
+    The date from which to receive the messages of a source
+    Дата, начиная с которой получать сообщения источника
+
+    Args:
+        from_first: Take the start date, not the date of the last saved message
+        source: Telegram or email
+    Returns:
+        Date of the last saved message, the start date if there is none
+    """
+
+    stmt = select(func.max(RawMessage.date)).where(RawMessage.message_source_id == source.value)
+    last_date = db_handler.session.execute(stmt).scalar()
+    if last_date is None or from_first:
+        last_date = GlobalConst.start_date
+    return last_date
+
+
+def save_raw_message(parsing_data: dict, key_field: str, source: MessageSources, item_counter: Counter) -> RawMessage:
+    """
+    Save a message as it was received
+    Сохраняет сообщение в том виде, в котором оно получено
+
+    Args:
+        item_counter: Counters of the message
+        key_field: Field that identifies the message within its source
+        parsing_data: Fields of the message, changed by the function
+        source: Telegram or email
+    Returns:
+        The record of the message
+    """
+
+    # Removing unnecessary fields from parsing data / Убираем из данных парсинга ненужные поля
+    filter_fields = {key_field: parsing_data.pop(key_field)}
+    # Saving the raw message to the database / Сохраняем исходное сообщение в базе данных
+    db_raw_message, added = db_handler.upsert_record(RawMessage, filter_fields, parsing_data)
+    # Updating the message types counter / Обновляем счетчик типов сообщений
+    item_counter.update({f'{source_prefix(source)}_RAW {'added' if added else 'updated'}': 1})
+    return db_raw_message
+
+
+def save_vacancies(db_raw_message: RawMessage, parsing_data_list: list[dict], message_key: int | None,
+                   source: MessageSources, item_counter: Counter) -> None:
+    """
+    Save all the vacancies of a message
+    Сохраняет все вакансии сообщения
+
+    Args:
+        db_raw_message: Message the vacancies are taken from
+        item_counter: Counters of the message
+        message_key: Identifier of the message within its source
+        parsing_data_list: Parsed values of each vacancy
+        source: Telegram or email
+    """
+
+    for data_number, parsing_data in enumerate(parsing_data_list):
+        data_hash = vacancy_hash(db_raw_message.date, message_key, data_number)
+        save_vacancy(db_raw_message, data_hash, parsing_data, source, item_counter)
+
+
+def save_statistic(db_raw_message: RawMessage, item_counter: Counter) -> None:
+    """
+    Parse and save a message with statistics
+    Разбирает и сохраняет сообщение со статистикой
+    """
+
+    # Parsing the statistic message / Парсим сообщение со статистикой
+    parsing_data = TgStatisticParser().parse(text=db_raw_message.text)
+    # Adding a link to the raw message
+    # Добавляем связь с исходным сообщением
+    parsing_data.update({'raw_message': db_raw_message})
+    # Saving the statistic message to the database / Сохраняем сообщение со статистикой в базу данных
+    _db_statistic, added = db_handler.upsert_record(Statistic, {'raw_message_id': db_raw_message.id}, parsing_data)
+    # Обновляем счетчик типов сообщений / Updating the message types counter
+    item_counter.update({f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
+
+
+def save_service(db_raw_message: RawMessage, item_counter: Counter) -> None:
+    """
+    Save a service message
+    Сохраняет сервисное сообщение
+    """
+
+    # Saving the service message to the database / Сохраняем сервисное сообщение в базу данных
+    _db_service, added = db_handler.upsert_record(Service, {'raw_message_id': db_raw_message.id},
+                                                  {'text': db_raw_message.text, 'raw_message': db_raw_message})
+    # Обновляем счетчик типов сообщений / Updating the message types counter
+    item_counter.update({f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
+
+
+def process_telegram_message(db_raw_message: RawMessage, item_counter: Counter) -> None:
+    """
+    Parse and save the content of a saved Telegram message
+    Разбирает и сохраняет содержимое сохраненного сообщения Telegram
+    """
+
+    # Processing the message based on its type / Обрабатываем сообщения в зависимости от их типа
+    match db_raw_message.message_type.name:
+        case MessageTypes.TG_VACANCY.name:
+            # Parsing the vacancy message / Парсим сообщение с вакансией
+            parsing_data_list = TgVacancyParser().parse(text=db_raw_message.text)
+            save_vacancies(db_raw_message, parsing_data_list, db_raw_message.message_id, MessageSources.TELEGRAM,
+                           item_counter)
+        case MessageTypes.TG_STATISTIC.name:
+            save_statistic(db_raw_message, item_counter)
+        case MessageTypes.TG_SERVICE.name:
+            save_service(db_raw_message, item_counter)
+
+
+def process_email_message(db_raw_message: RawMessage, item_counter: Counter) -> None:
+    """
+    Parse and save the content of a saved letter
+    Разбирает и сохраняет содержимое сохраненного письма
+    """
+
+    # Processing the message based on its type / Обрабатываем сообщения в зависимости от их типа
+    match db_raw_message.message_type.name:
+        case MessageTypes.EMAIL_VACANCY.name:
+            # Parsing the vacancy message / Парсим сообщение с вакансией
+            # The format depends on the date of the letter / Формат зависит от даты письма
+            parsing_data_list = email_vacancy_parser(db_raw_message.date).parse(html=db_raw_message.html)
+            save_vacancies(db_raw_message, parsing_data_list, db_raw_message.email_uid, MessageSources.EMAIL,
+                           item_counter)
+
+
+def telegram_messages_processing(tg_client: TelegramClient, bot_name: str, from_first: bool,
+                                 messages_counter: Counter) -> Counter:
     """
     Receive the new messages of the Telegram bot, parse and save them
     Получает новые сообщения Telegram-бота, разбирает и сохраняет их
@@ -132,13 +267,9 @@ def telegram_messages_processing(  # pylint: disable=too-many-locals
     """
 
     # Determine the last Telegram message date in the database / Определяем дату последнего Telegram сообщения в БД
-    stmt = select(func.max(RawMessage.date)).where(RawMessage.message_source_id == MessageSources.TELEGRAM.value)
-    last_date = db_handler.session.execute(stmt).scalar()
-    if last_date is None or from_first:
-        last_date = GlobalConst.start_date
+    last_date = last_message_date(MessageSources.TELEGRAM, from_first)
     # Retrieving new messages from the Telegram bot / Получаем новые сообщения из Telegram бота
-    if last_date is not None:
-        print(f'Retrieving new Telegram messages since {last_date.strftime('%d-%b-%Y')}...')
+    print(f'Retrieving new Telegram messages since {last_date.strftime('%d-%b-%Y')}...')
     tg_messages = tg_handler.get_new_messages(tg_client, bot_name, last_date)
     # Updating the message types counter / Обновляем счетчик типов сообщений
     messages_counter[MessageSources.TELEGRAM.name] = len(tg_messages)
@@ -151,48 +282,16 @@ def telegram_messages_processing(  # pylint: disable=too-many-locals
         with isolated(label, messages_counter) as item_counter:
             # Parsing the raw Telegram message / Парсим исходное сообщение Telegram
             parsing_data = TgRawParser().parse(message=message)
-            # Saving the raw message to the database / Сохраняем исходное сообщение в базе данных
-            filter_fields = {'message_id': parsing_data['message_id']}
-            # Removing unnecessary fields from parsing data / Убираем из данных парсинга ненужные поля
-            del parsing_data['message_id']
-            db_raw_message, added = db_handler.upsert_record(RawMessage, filter_fields, parsing_data)
-            # Updating the message types counter / Обновляем счетчик типов сообщений
-            item_counter.update({f'TG_RAW {'added' if added else 'updated'}': 1})
+            db_raw_message = save_raw_message(parsing_data, 'message_id', MessageSources.TELEGRAM, item_counter)
         if db_raw_message is None:
             continue
         with isolated(label, messages_counter) as item_counter:
-            # Processing the message based on its type / Обрабатываем сообщения в зависимости от их типа
-            match db_raw_message.message_type.name:
-                case MessageTypes.TG_VACANCY.name:
-                    # Parsing the vacancy message / Парсим сообщение с вакансией
-                    parsing_data_list = TgVacancyParser().parse(text=db_raw_message.text)
-                    for data_number, parsing_data in enumerate(parsing_data_list):
-                        data_hash = vacancy_hash(db_raw_message.date, db_raw_message.message_id, data_number)
-                        save_vacancy(db_raw_message, data_hash, parsing_data, MessageSources.TELEGRAM, item_counter)
-
-                case MessageTypes.TG_STATISTIC.name:
-                    # Parsing the statistic message / Парсим сообщение со статистикой
-                    parsing_data = TgStatisticParser().parse(text=db_raw_message.text)
-                    # Adding a link to the raw message
-                    # Добавляем связь с исходным сообщением
-                    parsing_data.update({'raw_message': db_raw_message})
-                    # Saving the statistic message to the database / Сохраняем сообщение со статистикой в базу данных
-                    _db_statistic, added = db_handler.upsert_record(Statistic, {'raw_message_id': db_raw_message.id},
-                                                                    parsing_data)
-                    # Обновляем счетчик типов сообщений / Updating the message types counter
-                    item_counter.update({f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
-                case MessageTypes.TG_SERVICE.name:
-                    # Saving the service message to the database / Сохраняем сервисное сообщение в базу данных
-                    _db_service, added = db_handler.upsert_record(Service, {'raw_message_id': db_raw_message.id},
-                                                                  {'text': db_raw_message.text,
-                                                                   'raw_message': db_raw_message})
-                    # Обновляем счетчик типов сообщений / Updating the message types counter
-                    item_counter.update({f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
+            process_telegram_message(db_raw_message, item_counter)
     return messages_counter
 
 
-def email_messages_processing(  # pylint: disable=too-many-locals
-        imap_client: IMAPClient, folder_name: str, from_first: bool, messages_counter: Counter) -> Counter:
+def email_messages_processing(imap_client: IMAPClient, folder_name: str, from_first: bool,
+                              messages_counter: Counter) -> Counter:
     """
     Receive the new letters of the mail folder, parse and save them
     Получает новые письма из папки почты, разбирает и сохраняет их
@@ -209,10 +308,7 @@ def email_messages_processing(  # pylint: disable=too-many-locals
     # Processing the received list of messages / Обрабатываем полученный список сообщений
 
     # Determine the last Email message date in the database / Определяем дату последнего Email сообщения в базе данных
-    stmt = select(func.max(RawMessage.date)).where(RawMessage.message_source_id == MessageSources.EMAIL.value)
-    last_date = db_handler.session.execute(stmt).scalar()
-    if last_date is None or from_first:
-        last_date = GlobalConst.start_date
+    last_date = last_message_date(MessageSources.EMAIL, from_first)
     # Retrieving new email messages / Получаем новые сообщения электронной почты
     print(f'Retrieving new Email messages since {last_date.strftime('%d-%b-%Y')}...')
     email_messages = get_email_list(imap_client=imap_client, folder_name=folder_name,
@@ -228,24 +324,11 @@ def email_messages_processing(  # pylint: disable=too-many-locals
         with isolated(label, messages_counter) as item_counter:
             # Parsing the raw Email message / Парсим исходное Email сообщение
             raw_parsing_data = EmailRawParser().parse(email_uid=email_uid, email_body=message)
-            # Saving the raw message to the database / Сохраняем исходное сообщение в базе данных
-            # Removing unnecessary fields from parsing data / Убираем из данных парсинга ненужные поля
-            filter_fields = {'email_uid': raw_parsing_data.pop('email_uid')}
-            db_raw_message, added = db_handler.upsert_record(RawMessage, filter_fields, raw_parsing_data)
-            # Обновляем счетчик типов сообщений / Updating the message types counter
-            item_counter.update({f'EMAIL_RAW {'added' if added else 'updated'}': 1})
+            db_raw_message = save_raw_message(raw_parsing_data, 'email_uid', MessageSources.EMAIL, item_counter)
         if db_raw_message is None:
             continue
         with isolated(label, messages_counter) as item_counter:
-            # Processing the message based on its type / Обрабатываем сообщения в зависимости от их типа
-            match db_raw_message.message_type.name:
-                case MessageTypes.EMAIL_VACANCY.name:
-                    # Parsing the vacancy message / Парсим сообщение с вакансией
-                    # The format depends on the date of the letter / Формат зависит от даты письма
-                    parsing_data_list = email_vacancy_parser(db_raw_message.date).parse(html=db_raw_message.html)
-                    for data_number, parsing_data in enumerate(parsing_data_list):
-                        data_hash = vacancy_hash(db_raw_message.date, db_raw_message.email_uid, data_number)
-                        save_vacancy(db_raw_message, data_hash, parsing_data, MessageSources.EMAIL, item_counter)
+            process_email_message(db_raw_message, item_counter)
     return messages_counter
 
 
