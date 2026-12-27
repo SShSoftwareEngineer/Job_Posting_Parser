@@ -8,7 +8,7 @@ from collections.abc import Callable
 import pytest
 
 from configs.config import VacancyAttrs as Attr
-from parsers import WebVacancyParser
+from web_parser import WebVacancyParser
 
 
 @pytest.fixture(name='page')

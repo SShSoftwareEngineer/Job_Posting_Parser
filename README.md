@@ -77,7 +77,7 @@ Note that the application writes to the database, logs in to your accounts and r
 poetry run pytest --cov
 ```
 
-98 tests, 85% line coverage of the application and tools (26 December 2026). Telegram, IMAP and HTTP are replaced by
+100 tests, 86% line coverage of the application and tools (27 December 2026). Telegram, IMAP and HTTP are replaced by
 stubs, so no accounts or network are needed. GitHub Actions runs pytest, pylint and mypy on Ubuntu and Windows.
 
 ## Known limitations

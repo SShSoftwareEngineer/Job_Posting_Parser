@@ -21,8 +21,9 @@ from tqdm import tqdm
 
 from configs.config import MessageSources, MessageTypes, VacancyAttrs
 from database_handler import DatabaseHandler
-from parsers import TgVacancyParser, WebVacancyParser, clean_email_html, clean_email_text, email_vacancy_parser
+from parsers import TgVacancyParser, clean_email_html, clean_email_text, email_vacancy_parser
 from utils import normalize_vacancy_url, vacancy_hash
+from web_parser import WebVacancyParser
 
 VACANCY_TYPES = (MessageTypes.TG_VACANCY.type_id, MessageTypes.EMAIL_VACANCY.type_id)
 # Tables copied without changes / Таблицы, которые копируются без изменений
