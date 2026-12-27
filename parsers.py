@@ -98,7 +98,96 @@ class TgVacancyParser(MessageParser):
         text = text.replace('Possible_Vacancy_Splitter', '\n')
         return text.split('\n\n')
 
-    def parse(self, **options: Any) -> list[dict]:  # pylint: disable=too-many-locals
+    @staticmethod
+    def strip_markup(line: str) -> str:
+        """
+        Remove the Markdown marks and double spaces of a line
+        Убирает из строки разметку Markdown и двойные пробелы
+        """
+
+        return re.sub(r'[*_`]+', '', line).replace('  ', ' ')
+
+    @staticmethod
+    def parse_position_line(line: str, parsed_data: dict) -> None:
+        """
+        Take the position and the company from the first line of a vacancy
+        Берет позицию и компанию из первой строки вакансии
+
+        Args:
+            line: The line without markup
+            parsed_data: Parsed attributes by ID, changed by the method
+        """
+
+        matching = re.split(f"{'|'.join(config.tg_vacancy_text_signs.position_company)}", line)
+        parsed_data[VacancyAttrs.POSITION.attr_id] = matching[0]
+        if len(matching) > 1:
+            parsed_data[VacancyAttrs.COMPANY.attr_id] = matching[1]
+
+    @staticmethod
+    def parse_requirements_line(line: str, parsed_data: dict) -> bool:
+        """
+        Take the location, experience and salary from the second line of a vacancy
+        Берет локацию, опыт и зарплату из второй строки вакансии
+
+        Args:
+            line: The line without markup
+            parsed_data: Parsed attributes by ID, changed by the method
+        Returns:
+            True if the line gives the experience without a location, as the newer messages do
+        """
+
+        signs = config.tg_vacancy_text_signs.location_experience
+        matching = re.search(f'(?:(.+), )?{config.regex_patterns.numeric}? ?({"|".join(signs)})', line)
+        if matching:
+            parsed_data[VacancyAttrs.LOCATION.attr_id] = matching.group(1)
+            # A sign without a number means no experience / Признак без числа означает отсутствие опыта
+            years = matching.group(2)
+            parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = str_to_numeric(years) if years else 0
+        set_salary(parsed_data, line)
+        return bool(matching and not matching.group(1))
+
+    def parse_vacancy(self, vacancy_text: str) -> dict | None:
+        """
+        Extract the attributes of one vacancy
+        Извлекает атрибуты одной вакансии
+
+        Returns:
+            Attributes by attribute ID and 'message_parsing_error', None if the text is not a vacancy
+        """
+
+        strings = vacancy_text.split('\n')
+        if len(strings) < 2:
+            return None  # A single line is not a vacancy / Одна строка - не вакансия
+        requirements_line = self.strip_markup(strings[1])
+        parsed_data: dict[int | str, str | int | float | None] = {}
+        # Extracting the vacancy description / Извлечение описания вакансии
+        parsed_data[VacancyAttrs.JOB_DESC_PREV.attr_id] = '\n'.join(strings[2:-2] if len(strings) > 4 else [])
+        self.parse_position_line(self.strip_markup(strings[0]), parsed_data)
+        location_omitted = self.parse_requirements_line(requirements_line, parsed_data)
+        # Extracting full vacancy text URL on the website / Извлечение URL вакансии на сайте
+        matching_url = re.search(config.regex_patterns.url, vacancy_text)
+        if matching_url:
+            parsed_data[VacancyAttrs.URL.attr_id] = normalize_vacancy_url(matching_url.group(0))
+        # Extracting subscription to job vacancy messages / Извлечение информации о подписке рассылки
+        subscription = re.sub(f'{"|".join(config.tg_vacancy_text_signs.subscription)}', '',
+                              self.strip_markup(strings[-1]))
+        if subscription:
+            parsed_data[VacancyAttrs.SUBSCRIPTION.attr_id] = subscription.strip('\"\' *_`')
+        # Подсчет успешно распарсенных полей / Counting successfully parsed fields
+        parsed_field_ids = [VacancyAttrs.POSITION.attr_id, VacancyAttrs.JOB_DESC_PREV.attr_id,
+                            VacancyAttrs.LOCATION.attr_id, VacancyAttrs.EXPERIENCE.attr_id,
+                            VacancyAttrs.SALARY_FROM.attr_id, VacancyAttrs.SALARY_TO.attr_id,
+                            VacancyAttrs.COMPANY.attr_id, VacancyAttrs.URL.attr_id,
+                            VacancyAttrs.SUBSCRIPTION.attr_id]
+        # Newer messages have no location / В новых сообщениях локации нет
+        if location_omitted:
+            parsed_field_ids.remove(VacancyAttrs.LOCATION.attr_id)
+        # The salary stands in the second line, amounts in the description are not it
+        # Зарплата стоит во второй строке, суммы из описания к ней не относятся
+        parsed_data['message_parsing_error'] = get_parsing_error(parsed_data, parsed_field_ids, requirements_line)
+        return parsed_data
+
+    def parse(self, **options: Any) -> list[dict]:
         """
         Extract the vacancies of a message
         Извлекает вакансии из сообщения
@@ -109,67 +198,12 @@ class TgVacancyParser(MessageParser):
             Attributes of each vacancy by attribute ID, and 'message_parsing_error'
         """
 
-        parsed_vacancies_data: list[dict] = []
         text = options.get('text', None)
         if not text:
-            return parsed_vacancies_data
+            return []
         # Разделение текста сообщения Telegram с несколькими вакансиями на отдельные части по двойным переносам строк
-        message_parts = self.vacancy_split(text)
-        # Process each part of the text / Обработка каждой части текста сообщения
-        for message_part in message_parts:
-            parsed_data: dict[int | str, str | int | float | None] = {}
-            message_part = message_part.replace('\n\n', '\n').strip()
-            # Извлечение строк с необходимой информацией / Extracting lines with the necessary information
-            strings = message_part.split('\n')
-            if len(strings) < 2:
-                continue  # A single line is not a vacancy / Одна строка - не вакансия
-            str_1 = re.sub(r'[*_`]+', '', strings[0]).replace('  ', ' ')
-            str_2 = re.sub(r'[*_`]+', '', strings[1]).replace('  ', ' ')
-            str_last = re.sub(r'[*_`]+', '', strings[-1]).replace('  ', ' ')
-            # Extracting the vacancy description /Извлечение описания вакансии
-            parsed_data[VacancyAttrs.JOB_DESC_PREV.attr_id] = '\n'.join(strings[2:-2] if len(strings) > 4 else [])
-            # Extracting the position and company name / Извлечение позиции, названия компании
-            matching_pcn = re.split(f"{'|'.join(config.tg_vacancy_text_signs.position_company)}", str_1)
-            parsed_data[VacancyAttrs.POSITION.attr_id] = matching_pcn[0]
-            if len(matching_pcn) > 1:
-                parsed_data[VacancyAttrs.COMPANY.attr_id] = matching_pcn[1]
-            # Extracting the company location and experience requirements / Извлечение локации компании, опыта работы
-            location_experience_signs = config.tg_vacancy_text_signs.location_experience
-            matching_cle = re.search(
-                f'(?:(.+), )?{config.regex_patterns.numeric}? ?({"|".join(location_experience_signs)})', str_2)
-            if matching_cle:
-                parsed_data[VacancyAttrs.LOCATION.attr_id] = matching_cle.group(1)
-                # A sign without a number means no experience / Признак без числа означает отсутствие опыта
-                years = matching_cle.group(2)
-                parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = str_to_numeric(years) if years else 0
-            # Extracting salary information / Извлечение информации о зарплате
-            set_salary(parsed_data, str_2)
-            # Extracting full vacancy text URL on the website / Извлечение URL вакансии на сайте
-            matching_url = re.search(config.regex_patterns.url, message_part)
-            if matching_url:
-                parsed_data[VacancyAttrs.URL.attr_id] = normalize_vacancy_url(matching_url.group(0))
-            # Extracting subscription to job vacancy messages / Извлечение информации о подписке рассылки
-            matching_sbs = re.sub(f'{"|".join(config.tg_vacancy_text_signs.subscription)}', '', str_last)
-            if matching_sbs:
-                parsed_data[VacancyAttrs.SUBSCRIPTION.attr_id] = matching_sbs.strip('\"\' *_`')
-            # Подсчет успешно распарсенных полей / Counting successfully parsed fields
-            parsed_field_ids = [VacancyAttrs.POSITION.attr_id, VacancyAttrs.JOB_DESC_PREV.attr_id,
-                                VacancyAttrs.LOCATION.attr_id, VacancyAttrs.EXPERIENCE.attr_id,
-                                VacancyAttrs.SALARY_FROM.attr_id, VacancyAttrs.SALARY_TO.attr_id,
-                                VacancyAttrs.COMPANY.attr_id, VacancyAttrs.URL.attr_id,
-                                VacancyAttrs.SUBSCRIPTION.attr_id]
-            # Newer messages have no location / В новых сообщениях локации нет
-            if matching_cle and not matching_cle.group(1):
-                parsed_field_ids.remove(VacancyAttrs.LOCATION.attr_id)
-            # The salary stands in the second line, amounts in the description are not it
-            # Зарплата стоит во второй строке, суммы из описания к ней не относятся
-            parsing_error = get_parsing_error(parsed_data, parsed_field_ids, str_2)
-            # Проверка на неправильное разделение вакансий / Checking for incorrect vacancy splitting
-            if message_part.find('\n\n') != -1:
-                parsing_error = f'{parsing_error}, separate' if parsing_error else 'separate'
-            parsed_data['message_parsing_error'] = parsing_error
-            parsed_vacancies_data.append(parsed_data)
-        return parsed_vacancies_data
+        vacancies = (self.parse_vacancy(part.strip()) for part in self.vacancy_split(text))
+        return [vacancy for vacancy in vacancies if vacancy is not None]
 
 
 class TgStatisticParser(MessageParser):
