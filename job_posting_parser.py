@@ -24,9 +24,9 @@ from database_handler import db_handler, RawMessage, Statistic, Service, Vacancy
     VacancyDataLink
 import telegram_handler as tg_handler
 from email_handler import get_email_list, init_imap_client
-from parsers import TgRawParser, TgVacancyParser, TgStatisticParser, EmailRawParser, WebVacancyParser, \
-    email_vacancy_parser
+from parsers import TgRawParser, TgVacancyParser, TgStatisticParser, EmailRawParser, email_vacancy_parser
 from utils import normalize_vacancy_url, vacancy_hash
+from web_parser import WebVacancyParser
 
 
 @contextmanager

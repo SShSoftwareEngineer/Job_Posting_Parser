@@ -38,8 +38,9 @@ SQLite (SQLAlchemy). Консольное приложение для одног
   выражения), `configs/.env` (секреты, не в git; образец - `configs/.env.example`),
   `configs/.session` (сессия Telegram, не в git).
 - БД - `database/job_archive.db` (не в git).
-- Файлы: `job_posting_parser.py` (этапы обработки), `parsers.py`, `database_handler.py` (модели и запись),
-  `telegram_handler.py`, `email_handler.py`, `config_handler.py`, `utils.py`.
+- Файлы: `job_posting_parser.py` (этапы обработки), `parsers.py` (Telegram и письма), `web_parser.py` (страницы),
+  `parser_utils.py` (общее для парсеров), `database_handler.py` (модели и запись), `telegram_handler.py`,
+  `email_handler.py`, `config_handler.py`, `utils.py`.
 - `tools/migrate_database.py` - разовый перенос БД на нынешнюю схему (создает новый файл).
 - `tools/telegram_qr_login.py` - разовый вход в Telegram по QR для создания или обновления `configs/.session`.
 - БД открывает `db_handler.open()` из `main()` (и создает файл, если его нет), импорт `database_handler` ее не трогает.

@@ -39,7 +39,9 @@ start.
 | File | Responsibility |
 |---|---|
 | `job_posting_parser.py` | Stages of a run, savepoints, page requests, report |
-| `parsers.py` | Parsers of Telegram messages, letters and pages, letter cleaning, links |
+| `parsers.py` | Parsers of Telegram messages and letters, letter cleaning |
+| `web_parser.py` | Parser of vacancy pages |
+| `parser_utils.py` | Base class of the parsers, search by selectors, salary, replacements, links, parsing errors |
 | `database_handler.py` | SQLAlchemy models, the `vacancy_final` view, writing of records |
 | `telegram_handler.py` | Telethon client and reading of the bot chat |
 | `email_handler.py` | IMAP connection and reading of the mail folder |
