@@ -8,23 +8,21 @@ import json
 import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
 
 from configs.config import GlobalConst
-
-if TYPE_CHECKING:
-    from database_handler import DatabaseHandler
+from database_handler import DatabaseHandler, db_handler
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 JOB_URL = 'https://djinni.co/jobs/100001-python-developer/'
 
-# Importing `database_handler` opens the database, so the paths are replaced before any test module imports it
-# Импорт `database_handler` открывает базу, поэтому пути подменяются до того, как тестовые модули его импортируют
-GlobalConst.database_file = Path(tempfile.mkdtemp(prefix='job-parser-tests-')) / 'import.db'
+# The tests do not depend on the current directory and never touch the working database
+# Тесты не зависят от текущего каталога и не трогают рабочую базу
+GlobalConst.database_file = Path(tempfile.mkdtemp(prefix='job-parser-tests-')) / 'default.db'
 GlobalConst.parse_config_file = ROOT / 'config.toml'
+GlobalConst.request_delay_seconds = 0
 
 
 def make_tracking_link(url: str) -> str:
@@ -58,18 +56,11 @@ def fixture_sample() -> Callable[[str], str]:
 
 
 @pytest.fixture(name='db')
-def fixture_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator['DatabaseHandler']:
+def fixture_db(tmp_path: Path) -> Iterator[DatabaseHandler]:
     """
     A new empty database for one test, used by the shared `db_handler`
     Новая пустая база на один тест, с ней работает общий `db_handler`
     """
-    # The import is postponed until the paths above are replaced / Импорт отложен до подмены путей выше
-    from database_handler import DatabaseHandler, db_handler  # pylint: disable=import-outside-toplevel
-
-    monkeypatch.setattr(GlobalConst, 'database_file', tmp_path / 'test.db')
-    handler = DatabaseHandler()
-    monkeypatch.setattr(db_handler, 'engine', handler.engine)
-    monkeypatch.setattr(db_handler, 'session', handler.session)
+    db_handler.open(tmp_path / 'test.db')
     yield db_handler
-    handler.session.close()
-    handler.engine.dispose()
+    db_handler.close()

@@ -8,7 +8,7 @@ import http
 import sys
 import urllib.parse
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
@@ -24,9 +24,9 @@ from database_handler import db_handler, RawMessage, Statistic, Service, Vacancy
     VacancyDataLink
 import telegram_handler as tg_handler
 from email_handler import get_email_list, init_imap_client
-from parsers import TgRawParser, TgVacancyParser, TgStatisticParser, EmailRawParser, WebVacancyParser, \
-    email_vacancy_parser
+from parsers import TgRawParser, TgVacancyParser, TgStatisticParser, EmailRawParser, email_vacancy_parser
 from utils import normalize_vacancy_url, vacancy_hash
+from web_parser import WebVacancyParser
 
 
 @contextmanager
@@ -82,6 +82,15 @@ def save_attributes(vacancy: Vacancy, attributes: dict, source: MessageSources) 
                 vacancy.data_links.remove(link)
 
 
+def source_prefix(source: MessageSources) -> str:
+    """
+    Name of a message source in the report
+    Название источника сообщений в отчете
+    """
+
+    return 'TG' if source == MessageSources.TELEGRAM else source.name
+
+
 def save_vacancy(db_raw_message: RawMessage, data_hash: str, parsing_data: dict, source: MessageSources,
                  item_counter: Counter) -> None:
     """
@@ -96,7 +105,7 @@ def save_vacancy(db_raw_message: RawMessage, data_hash: str, parsing_data: dict,
         source: Telegram or email
     """
 
-    prefix = 'TG' if source == MessageSources.TELEGRAM else source.name
+    prefix = source_prefix(source)
     url = parsing_data.pop(VacancyAttrs.URL.attr_id, None)
     # Creating or finding a job vacancy object / Создаем или получаем объект вакансии
     db_vacancy, added = db_handler.upsert_record(
@@ -116,8 +125,134 @@ def save_vacancy(db_raw_message: RawMessage, data_hash: str, parsing_data: dict,
     save_attributes(db_vacancy, parsing_data, source)
 
 
-def telegram_messages_processing(  # pylint: disable=too-many-locals
-        tg_client: TelegramClient, bot_name: str, from_first: bool, messages_counter: Counter) -> Counter:
+def last_message_date(source: MessageSources, from_first: bool) -> datetime:
+    """
+    The date from which to receive the messages of a source
+    Дата, начиная с которой получать сообщения источника
+
+    Args:
+        from_first: Take the start date, not the date of the last saved message
+        source: Telegram or email
+    Returns:
+        Date of the last saved message, the start date if there is none
+    """
+
+    stmt = select(func.max(RawMessage.date)).where(RawMessage.message_source_id == source.value)
+    last_date = db_handler.session.execute(stmt).scalar()
+    if last_date is None or from_first:
+        last_date = GlobalConst.start_date
+    return last_date
+
+
+def save_raw_message(parsing_data: dict, key_field: str, source: MessageSources, item_counter: Counter) -> RawMessage:
+    """
+    Save a message as it was received
+    Сохраняет сообщение в том виде, в котором оно получено
+
+    Args:
+        item_counter: Counters of the message
+        key_field: Field that identifies the message within its source
+        parsing_data: Fields of the message, changed by the function
+        source: Telegram or email
+    Returns:
+        The record of the message
+    """
+
+    # Removing unnecessary fields from parsing data / Убираем из данных парсинга ненужные поля
+    filter_fields = {key_field: parsing_data.pop(key_field)}
+    # Saving the raw message to the database / Сохраняем исходное сообщение в базе данных
+    db_raw_message, added = db_handler.upsert_record(RawMessage, filter_fields, parsing_data)
+    # Updating the message types counter / Обновляем счетчик типов сообщений
+    item_counter.update({f'{source_prefix(source)}_RAW {'added' if added else 'updated'}': 1})
+    return db_raw_message
+
+
+def save_vacancies(db_raw_message: RawMessage, parsing_data_list: list[dict], message_key: int | None,
+                   source: MessageSources, item_counter: Counter) -> None:
+    """
+    Save all the vacancies of a message
+    Сохраняет все вакансии сообщения
+
+    Args:
+        db_raw_message: Message the vacancies are taken from
+        item_counter: Counters of the message
+        message_key: Identifier of the message within its source
+        parsing_data_list: Parsed values of each vacancy
+        source: Telegram or email
+    """
+
+    for data_number, parsing_data in enumerate(parsing_data_list):
+        data_hash = vacancy_hash(db_raw_message.date, message_key, data_number)
+        save_vacancy(db_raw_message, data_hash, parsing_data, source, item_counter)
+
+
+def save_statistic(db_raw_message: RawMessage, item_counter: Counter) -> None:
+    """
+    Parse and save a message with statistics
+    Разбирает и сохраняет сообщение со статистикой
+    """
+
+    # Parsing the statistic message / Парсим сообщение со статистикой
+    parsing_data = TgStatisticParser().parse(text=db_raw_message.text)
+    # Adding a link to the raw message
+    # Добавляем связь с исходным сообщением
+    parsing_data.update({'raw_message': db_raw_message})
+    # Saving the statistic message to the database / Сохраняем сообщение со статистикой в базу данных
+    _db_statistic, added = db_handler.upsert_record(Statistic, {'raw_message_id': db_raw_message.id}, parsing_data)
+    # Обновляем счетчик типов сообщений / Updating the message types counter
+    item_counter.update({f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
+
+
+def save_service(db_raw_message: RawMessage, item_counter: Counter) -> None:
+    """
+    Save a service message
+    Сохраняет сервисное сообщение
+    """
+
+    # Saving the service message to the database / Сохраняем сервисное сообщение в базу данных
+    _db_service, added = db_handler.upsert_record(Service, {'raw_message_id': db_raw_message.id},
+                                                  {'text': db_raw_message.text, 'raw_message': db_raw_message})
+    # Обновляем счетчик типов сообщений / Updating the message types counter
+    item_counter.update({f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
+
+
+def process_telegram_message(db_raw_message: RawMessage, item_counter: Counter) -> None:
+    """
+    Parse and save the content of a saved Telegram message
+    Разбирает и сохраняет содержимое сохраненного сообщения Telegram
+    """
+
+    # Processing the message based on its type / Обрабатываем сообщения в зависимости от их типа
+    match db_raw_message.message_type.name:
+        case MessageTypes.TG_VACANCY.name:
+            # Parsing the vacancy message / Парсим сообщение с вакансией
+            parsing_data_list = TgVacancyParser().parse(text=db_raw_message.text)
+            save_vacancies(db_raw_message, parsing_data_list, db_raw_message.message_id, MessageSources.TELEGRAM,
+                           item_counter)
+        case MessageTypes.TG_STATISTIC.name:
+            save_statistic(db_raw_message, item_counter)
+        case MessageTypes.TG_SERVICE.name:
+            save_service(db_raw_message, item_counter)
+
+
+def process_email_message(db_raw_message: RawMessage, item_counter: Counter) -> None:
+    """
+    Parse and save the content of a saved letter
+    Разбирает и сохраняет содержимое сохраненного письма
+    """
+
+    # Processing the message based on its type / Обрабатываем сообщения в зависимости от их типа
+    match db_raw_message.message_type.name:
+        case MessageTypes.EMAIL_VACANCY.name:
+            # Parsing the vacancy message / Парсим сообщение с вакансией
+            # The format depends on the date of the letter / Формат зависит от даты письма
+            parsing_data_list = email_vacancy_parser(db_raw_message.date).parse(html=db_raw_message.html)
+            save_vacancies(db_raw_message, parsing_data_list, db_raw_message.email_uid, MessageSources.EMAIL,
+                           item_counter)
+
+
+def telegram_messages_processing(tg_client: TelegramClient, bot_name: str, from_first: bool,
+                                 messages_counter: Counter) -> Counter:
     """
     Receive the new messages of the Telegram bot, parse and save them
     Получает новые сообщения Telegram-бота, разбирает и сохраняет их
@@ -132,13 +267,9 @@ def telegram_messages_processing(  # pylint: disable=too-many-locals
     """
 
     # Determine the last Telegram message date in the database / Определяем дату последнего Telegram сообщения в БД
-    stmt = select(func.max(RawMessage.date)).where(RawMessage.message_source_id == MessageSources.TELEGRAM.value)
-    last_date = db_handler.session.execute(stmt).scalar()
-    if last_date is None or from_first:
-        last_date = GlobalConst.start_date
+    last_date = last_message_date(MessageSources.TELEGRAM, from_first)
     # Retrieving new messages from the Telegram bot / Получаем новые сообщения из Telegram бота
-    if last_date is not None:
-        print(f'Retrieving new Telegram messages since {last_date.strftime('%d-%b-%Y')}...')
+    print(f'Retrieving new Telegram messages since {last_date.strftime('%d-%b-%Y')}...')
     tg_messages = tg_handler.get_new_messages(tg_client, bot_name, last_date)
     # Updating the message types counter / Обновляем счетчик типов сообщений
     messages_counter[MessageSources.TELEGRAM.name] = len(tg_messages)
@@ -151,48 +282,16 @@ def telegram_messages_processing(  # pylint: disable=too-many-locals
         with isolated(label, messages_counter) as item_counter:
             # Parsing the raw Telegram message / Парсим исходное сообщение Telegram
             parsing_data = TgRawParser().parse(message=message)
-            # Saving the raw message to the database / Сохраняем исходное сообщение в базе данных
-            filter_fields = {'message_id': parsing_data['message_id']}
-            # Removing unnecessary fields from parsing data / Убираем из данных парсинга ненужные поля
-            del parsing_data['message_id']
-            db_raw_message, added = db_handler.upsert_record(RawMessage, filter_fields, parsing_data)
-            # Updating the message types counter / Обновляем счетчик типов сообщений
-            item_counter.update({f'TG_RAW {'added' if added else 'updated'}': 1})
+            db_raw_message = save_raw_message(parsing_data, 'message_id', MessageSources.TELEGRAM, item_counter)
         if db_raw_message is None:
             continue
         with isolated(label, messages_counter) as item_counter:
-            # Processing the message based on its type / Обрабатываем сообщения в зависимости от их типа
-            match db_raw_message.message_type.name:
-                case MessageTypes.TG_VACANCY.name:
-                    # Parsing the vacancy message / Парсим сообщение с вакансией
-                    parsing_data_list = TgVacancyParser().parse(text=db_raw_message.text)
-                    for data_number, parsing_data in enumerate(parsing_data_list):
-                        data_hash = vacancy_hash(db_raw_message.date, db_raw_message.message_id, data_number)
-                        save_vacancy(db_raw_message, data_hash, parsing_data, MessageSources.TELEGRAM, item_counter)
-
-                case MessageTypes.TG_STATISTIC.name:
-                    # Parsing the statistic message / Парсим сообщение со статистикой
-                    parsing_data = TgStatisticParser().parse(text=db_raw_message.text)
-                    # Adding a link to the raw message
-                    # Добавляем связь с исходным сообщением
-                    parsing_data.update({'raw_message': db_raw_message})
-                    # Saving the statistic message to the database / Сохраняем сообщение со статистикой в базу данных
-                    _db_statistic, added = db_handler.upsert_record(Statistic, {'raw_message_id': db_raw_message.id},
-                                                                    parsing_data)
-                    # Обновляем счетчик типов сообщений / Updating the message types counter
-                    item_counter.update({f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
-                case MessageTypes.TG_SERVICE.name:
-                    # Saving the service message to the database / Сохраняем сервисное сообщение в базу данных
-                    _db_service, added = db_handler.upsert_record(Service, {'raw_message_id': db_raw_message.id},
-                                                                  {'text': db_raw_message.text,
-                                                                   'raw_message': db_raw_message})
-                    # Обновляем счетчик типов сообщений / Updating the message types counter
-                    item_counter.update({f'{db_raw_message.message_type.name} {'added' if added else 'updated'}': 1})
+            process_telegram_message(db_raw_message, item_counter)
     return messages_counter
 
 
-def email_messages_processing(  # pylint: disable=too-many-locals
-        imap_client: IMAPClient, folder_name: str, from_first: bool, messages_counter: Counter) -> Counter:
+def email_messages_processing(imap_client: IMAPClient, folder_name: str, from_first: bool,
+                              messages_counter: Counter) -> Counter:
     """
     Receive the new letters of the mail folder, parse and save them
     Получает новые письма из папки почты, разбирает и сохраняет их
@@ -209,10 +308,7 @@ def email_messages_processing(  # pylint: disable=too-many-locals
     # Processing the received list of messages / Обрабатываем полученный список сообщений
 
     # Determine the last Email message date in the database / Определяем дату последнего Email сообщения в базе данных
-    stmt = select(func.max(RawMessage.date)).where(RawMessage.message_source_id == MessageSources.EMAIL.value)
-    last_date = db_handler.session.execute(stmt).scalar()
-    if last_date is None or from_first:
-        last_date = GlobalConst.start_date
+    last_date = last_message_date(MessageSources.EMAIL, from_first)
     # Retrieving new email messages / Получаем новые сообщения электронной почты
     print(f'Retrieving new Email messages since {last_date.strftime('%d-%b-%Y')}...')
     email_messages = get_email_list(imap_client=imap_client, folder_name=folder_name,
@@ -228,27 +324,11 @@ def email_messages_processing(  # pylint: disable=too-many-locals
         with isolated(label, messages_counter) as item_counter:
             # Parsing the raw Email message / Парсим исходное Email сообщение
             raw_parsing_data = EmailRawParser().parse(email_uid=email_uid, email_body=message)
-            # Saving the raw message to the database / Сохраняем исходное сообщение в базе данных
-            filter_fields = {'email_uid': raw_parsing_data['email_uid']}
-            # Removing unnecessary fields from parsing data / Убираем из данных парсинга ненужные поля
-            keys_to_delete = ['email_uid', 'from', 'subject', 'attachments']
-            for key in keys_to_delete:
-                raw_parsing_data.pop(key, None)
-            db_raw_message, added = db_handler.upsert_record(RawMessage, filter_fields, raw_parsing_data)
-            # Обновляем счетчик типов сообщений / Updating the message types counter
-            item_counter.update({f'EMAIL_RAW {'added' if added else 'updated'}': 1})
+            db_raw_message = save_raw_message(raw_parsing_data, 'email_uid', MessageSources.EMAIL, item_counter)
         if db_raw_message is None:
             continue
         with isolated(label, messages_counter) as item_counter:
-            # Processing the message based on its type / Обрабатываем сообщения в зависимости от их типа
-            match db_raw_message.message_type.name:
-                case MessageTypes.EMAIL_VACANCY.name:
-                    # Parsing the vacancy message / Парсим сообщение с вакансией
-                    # The format depends on the date of the letter / Формат зависит от даты письма
-                    parsing_data_list = email_vacancy_parser(db_raw_message.date).parse(html=db_raw_message.html)
-                    for data_number, parsing_data in enumerate(parsing_data_list):
-                        data_hash = vacancy_hash(db_raw_message.date, db_raw_message.email_uid, data_number)
-                        save_vacancy(db_raw_message, data_hash, parsing_data, MessageSources.EMAIL, item_counter)
+            process_email_message(db_raw_message, item_counter)
     return messages_counter
 
 
@@ -300,30 +380,22 @@ async def fetch_html(session: aiohttp.ClientSession, url: str) -> dict:
     return result
 
 
-async def fetch_all(urls: Sequence[str],
-                    max_concurrent: int = GlobalConst.max_concurrent_requests) -> list[dict]:
+async def fetch_pages(urls: Sequence[str], handle: Callable[[dict], bool]) -> None:
     """
-    Get the HTML of several pages with a limit on simultaneous requests
-    Получает HTML нескольких страниц с ограничением числа одновременных запросов
+    Request pages one by one with a pause between them and hand over every answer at once
+    Запрашивает страницы по одной с паузой между запросами и сразу передает каждый ответ
 
-    Returns:
-        Results of `fetch_html` in the order of the URLs
+    Args:
+        handle: Takes a result of `fetch_html`, False stops the requests
+        urls: Addresses of the pages
     """
 
-    semaphore = asyncio.Semaphore(max_concurrent)
-    headers = {'User-Agent': GlobalConst.user_agent}
-
-    async def fetch_with_sem(_session: aiohttp.ClientSession, url: str) -> dict:
-        """
-        Get a page when the limit allows it
-        Получает страницу, когда позволяет ограничение
-        """
-        async with semaphore:
-            return await fetch_html(_session, url)
-
-    async with aiohttp.ClientSession(headers=headers) as http_session:
-        tasks = [fetch_with_sem(http_session, url) for url in urls]
-        return await asyncio.gather(*tasks)
+    async with aiohttp.ClientSession(headers={'User-Agent': GlobalConst.user_agent}) as http_session:
+        for number, url in enumerate(urls):
+            if number:
+                await asyncio.sleep(GlobalConst.request_delay_seconds)
+            if not handle(await fetch_html(http_session, url)):
+                break
 
 
 def describes_other_vacancy(saved_html: str, received_html: str) -> bool:
@@ -373,8 +445,10 @@ def save_page(url: str, status: int, html: str, item_counter: Counter) -> None:
 
 def web_vacancy_fetching(messages_counter: Counter) -> Counter:
     """
-    Download the vacancy pages that have not been received yet
-    Скачивает страницы вакансий, которые еще не получены
+    Download the vacancy pages that have not been received yet. Every page is saved in its own transaction,
+    the download stops when the site refuses further requests
+    Скачивает страницы вакансий, которые еще не получены. Каждая страница сохраняется своей транзакцией,
+    загрузка прекращается, когда сайт отказывает в следующих запросах
 
     Returns:
         The message counter, updated
@@ -386,15 +460,31 @@ def web_vacancy_fetching(messages_counter: Counter) -> Counter:
                                             VacancyWeb.status_code.notin_([http.HTTPStatus.NOT_FOUND,
                                                                            http.HTTPStatus.OK])), ).distinct()
     # Only addresses of vacancies are requested / Запрашиваются только адреса вакансий
-    urls = [url for url in db_handler.session.execute(stmt).scalars().all() if normalize_vacancy_url(url) == url]
-    # Retrieving HTML of vacancy pages / Получаем HTML страниц вакансий
-    web_vacancies = asyncio.run(fetch_all(urls))
-    for web_vacancy in web_vacancies:
-        # Replace status code for blocked requests with 429 / Заменяем код статус для заблокированных запросов на 429
-        if 'Your IP address' in web_vacancy['html'] and 'has been blocked' in web_vacancy['html']:
-            web_vacancy['status'] = http.HTTPStatus.TOO_MANY_REQUESTS  # 429 IP blocked
-        with isolated(f'Web page {web_vacancy['url']}', messages_counter) as item_counter:
-            save_page(web_vacancy['url'], web_vacancy['status'], web_vacancy['html'], item_counter)
+    with db_handler.session.begin():
+        urls = [url for url in db_handler.session.execute(stmt).scalars().all() if normalize_vacancy_url(url) == url]
+    desc = 'Downloading vacancy pages'
+    with tqdm(total=len(urls), desc=desc, ncols=80 + len(desc)) as progress:
+
+        def save_answer(web_vacancy: dict) -> bool:
+            """
+            Save one answer, False if the site refuses further requests
+            Сохраняет один ответ, False - если сайт отказывает в следующих запросах
+            """
+            # Replace status code for blocked requests with 429
+            # Заменяем код статус для заблокированных запросов на 429
+            if 'Your IP address' in web_vacancy['html'] and 'has been blocked' in web_vacancy['html']:
+                web_vacancy['status'] = http.HTTPStatus.TOO_MANY_REQUESTS  # 429 IP blocked
+            with db_handler.session.begin():
+                with isolated(f'Web page {web_vacancy['url']}', messages_counter) as item_counter:
+                    save_page(web_vacancy['url'], web_vacancy['status'], web_vacancy['html'], item_counter)
+            progress.update()
+            return bool(web_vacancy['status'] != http.HTTPStatus.TOO_MANY_REQUESTS)
+
+        # Retrieving HTML of vacancy pages / Получаем HTML страниц вакансий
+        asyncio.run(fetch_pages(urls, save_answer))
+        # The pages not requested stay for the next run / Незапрошенные страницы остаются на следующий запуск
+        if left := len(urls) - progress.n:
+            messages_counter.update({'WEB_URL left for later': left})
     return messages_counter
 
 
@@ -457,6 +547,9 @@ def main() -> None:
 
     # Loading confidential Telegram API parameters / Загрузка конфиденциальных параметров Telegram API
     private_settings = load_private_settings()
+    # Opening the database before any login, so that its problems show up at once
+    # База открывается до входа куда-либо, чтобы ее проблемы были видны сразу
+    db_handler.open()
     # Initializing the message counter for all types / Инициализация счетчика сообщений всех типов
     messages_counter: Counter[str] = Counter()
 
@@ -481,8 +574,7 @@ def main() -> None:
 
     # Receiving, processing, and storing new job postings from the website in the database
     # Получение, обработка и сохранение в базе данных новых сообщений о вакансиях с сайта
-    with db_handler.session.begin():
-        messages_counter = web_vacancy_fetching(messages_counter)
+    messages_counter = web_vacancy_fetching(messages_counter)
     with db_handler.session.begin():
         parse_from_date = None
         # Set a date to parse the pages again / Для повторного разбора страниц задать дату

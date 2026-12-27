@@ -184,19 +184,91 @@ def test_fetching_marks_a_block(db: DatabaseHandler, monkeypatch: pytest.MonkeyP
     Страница о блокировке адреса сохраняется со статусом 429
     """
 
-    async def fake_fetch_all(urls: list[str]) -> list[dict]:
+    async def blocked(_session: Any, url: str) -> dict:
         """
         Every address is blocked
         Все адреса заблокированы
         """
-        return [{'url': url, 'status': 200, 'html': 'Your IP address has been blocked'} for url in urls]
+        return {'url': url, 'status': 200, 'html': 'Your IP address has been blocked'}
 
-    monkeypatch.setattr(app, 'fetch_all', fake_fetch_all)
+    monkeypatch.setattr(app, 'fetch_html', blocked)
     with db.session.begin():
         db.upsert_record(VacancyWeb, {'url': PAGE_URL}, {})
-    with db.session.begin():
-        app.web_vacancy_fetching(Counter())
+    app.web_vacancy_fetching(Counter())
     assert db.session.scalars(select(VacancyWeb)).one().status_code == 429
+
+
+def add_pages(db: DatabaseHandler, number: int) -> None:
+    """
+    Save addresses of pages that have not been received
+    Сохраняет адреса еще не полученных страниц
+    """
+    with db.session.begin():
+        for page_number in range(number):
+            db.upsert_record(VacancyWeb, {'url': f'https://djinni.co/jobs/{100001 + page_number}'}, {})
+
+
+def statuses(db: DatabaseHandler) -> list[int | None]:
+    """
+    Status codes of the saved pages in the order of their creation
+    Коды ответа сохраненных страниц в порядке создания
+    """
+    with db.session.begin():
+        return list(db.session.scalars(select(VacancyWeb.status_code).order_by(VacancyWeb.id)))
+
+
+def test_fetching_stops_at_429(db: DatabaseHandler, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    After a refusal of the site the other pages are not requested
+    После отказа сайта остальные страницы не запрашиваются
+    """
+    requested: list[str] = []
+
+    async def limited(_session: Any, url: str) -> dict:
+        """
+        Only the first request is answered
+        Отвечает только на первый запрос
+        """
+        requested.append(url)
+        return {'url': url, 'status': 200 if len(requested) == 1 else 429, 'html': '<p>page</p>'}
+
+    monkeypatch.setattr(app, 'fetch_html', limited)
+    add_pages(db, 3)
+    report = app.web_vacancy_fetching(Counter())
+    assert (len(requested), report['WEB_URL left for later']) == (2, 1)
+    assert statuses(db) == [200, 429, None]
+
+
+def test_received_pages_survive_an_interruption(db: DatabaseHandler, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    A page is saved before the next one is requested, with a pause between the requests
+    Страница сохраняется до запроса следующей, между запросами пауза
+    """
+    pauses: list[float] = []
+
+    async def pause(seconds: float) -> None:
+        """
+        Remember the pause instead of waiting
+        Запоминает паузу вместо ожидания
+        """
+        pauses.append(seconds)
+
+    async def interrupted(_session: Any, url: str) -> dict:
+        """
+        The second request is interrupted
+        Второй запрос прерывается
+        """
+        if pauses:
+            raise RuntimeError('interrupted')
+        return {'url': url, 'status': 200, 'html': '<p>page</p>'}
+
+    monkeypatch.setattr(app.asyncio, 'sleep', pause)
+    monkeypatch.setattr(app.GlobalConst, 'request_delay_seconds', 1.0)
+    monkeypatch.setattr(app, 'fetch_html', interrupted)
+    add_pages(db, 2)
+    with pytest.raises(RuntimeError):
+        app.web_vacancy_fetching(Counter())
+    assert (pauses, statuses(db)) == ([1.0], [200, None])
 
 
 def test_web_stage(db: DatabaseHandler, sample: Callable[[str], str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -238,18 +310,17 @@ def test_saved_page_is_not_replaced_by_an_error(db: DatabaseHandler, monkeypatch
     Исчезнувшая страница сохраняет HTML и получает новый код ответа
     """
 
-    async def gone(urls: list[str]) -> list[dict]:
+    async def gone(_session: Any, url: str) -> dict:
         """
         Every page is gone
         Все страницы исчезли
         """
-        return [{'url': url, 'status': 404, 'html': 'Error'} for url in urls]
+        return {'url': url, 'status': 404, 'html': 'Error'}
 
-    monkeypatch.setattr(app, 'fetch_all', gone)
+    monkeypatch.setattr(app, 'fetch_html', gone)
     with db.session.begin():
         db.upsert_record(VacancyWeb, {'url': PAGE_URL}, {'raw_html': '<p>saved</p>'})
-    with db.session.begin():
-        app.web_vacancy_fetching(Counter())
+    app.web_vacancy_fetching(Counter())
     page = db.session.scalars(select(VacancyWeb)).one()
     assert (page.status_code, page.raw_html) == (404, '<p>saved</p>')
 
@@ -297,17 +368,16 @@ def fetch_and_parse(db: DatabaseHandler, monkeypatch: pytest.MonkeyPatch, html: 
     Выполняет этапы сайта, на каждый запрос отвечает заданная страница
     """
 
-    async def fake_fetch_all(urls: list[str]) -> list[dict]:
+    async def same_page(_session: Any, url: str) -> dict:
         """
         The same page for every address
         Одна и та же страница для любого адреса
         """
-        return [{'url': url, 'status': 200, 'html': html} for url in urls]
+        return {'url': url, 'status': 200, 'html': html}
 
-    monkeypatch.setattr(app, 'fetch_all', fake_fetch_all)
+    monkeypatch.setattr(app, 'fetch_html', same_page)
     db.session.commit()
-    with db.session.begin():
-        report = app.web_vacancy_fetching(Counter())
+    report = app.web_vacancy_fetching(Counter())
     with db.session.begin():
         app.web_vacancy_parsing(None, report)
     return report

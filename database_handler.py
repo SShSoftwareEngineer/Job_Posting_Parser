@@ -4,6 +4,7 @@ Database models and the writing of records into SQLite through SQLAlchemy
 """
 
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Optional, Type, TypeVar, List
 from sqlalchemy import create_engine, Integer, ForeignKey, Text, String, event, Engine, Connection, inspect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, Session
@@ -321,6 +322,15 @@ class DatabaseHandler:
     engine: Engine
     session: Session
 
+    def close(self) -> None:
+        """
+        Close the session and release the database file
+        Закрывает сессию и освобождает файл базы
+        """
+
+        self.session.close()
+        self.engine.dispose()
+
     def upsert_record(self, model_class: Type[ModelType],
                       filter_fields: dict[str, Any],
                       update_fields: dict[str, Any]) -> tuple[ModelType, bool]:
@@ -388,7 +398,7 @@ class DatabaseHandler:
         inspector = inspect(self.engine)
         table = TableNames.VACANCIES.value
         if inspector.has_table(table) and 'vacancy_web_id' not in {c['name'] for c in inspector.get_columns(table)}:
-            raise SystemExit(f'{GlobalConst.database_file}: old database schema, run / старая схема базы, выполните: '
+            raise SystemExit(f'{self.engine.url.database}: old database schema, run / старая схема базы, выполните: '
                              f'python -m tools.migrate_database <old.db> <new.db>')
 
     @staticmethod
@@ -428,17 +438,21 @@ class DatabaseHandler:
             """
             connection.exec_driver_sql("BEGIN")
 
-    def __init__(self) -> None:
+    def open(self, database_file: Path | None = None) -> None:
         """
         Open the database, create the missing tables and fill in the reference tables
         Открывает базу, создает недостающие таблицы и заполняет справочники
+
+        Args:
+            database_file: SQLite file, the one from the settings if not given
         """
 
         # Connecting to the database. Creating and setup a database connection and constants tables
         # Создаем соединение с базой данных и настраиваем его, а также таблицы-справочники констант
         # The directory is not in git, create it on the first run / Каталога нет в git, создаем при первом запуске
-        GlobalConst.database_file.parent.mkdir(exist_ok=True)
-        self.engine = create_engine(f'sqlite:///{GlobalConst.database_file}')
+        database_file = database_file or GlobalConst.database_file
+        database_file.parent.mkdir(exist_ok=True)
+        self.engine = create_engine(f'sqlite:///{database_file}')
         self.setup_database_connection(self.engine)
 
         # Creating tables in the database if they do not exist. Crating session
@@ -468,7 +482,7 @@ class DatabaseHandler:
         self.session.commit()
 
 
-# Create an instance of DatabaseHandler() / Создаем экземпляр DatabaseHandler()
+# The shared handler, `open` is called before the work / Общий обработчик, перед работой вызывается `open`
 db_handler = DatabaseHandler()
 
 if __name__ == '__main__':

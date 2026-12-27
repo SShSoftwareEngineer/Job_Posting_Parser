@@ -3,7 +3,6 @@ Work with a mailbox over IMAP
 Работа с почтовым ящиком по IMAP
 """
 
-from email.header import Header, decode_header
 from typing import Any
 from imapclient import IMAPClient
 
@@ -24,23 +23,6 @@ def init_imap_client(host: str, port: int, timeout: float, username: str, passwo
     imap_client = IMAPClient(host=host, port=port, use_uid=True, timeout=timeout)
     imap_client.login(username=username, password=password)
     return imap_client
-
-
-def decode_email_field(field_value: str | Header | None) -> str:
-    """
-    Decode an email header field, such as the sender or the subject
-    Декодирует поле заголовка письма, например отправителя или тему
-    """
-
-    if not field_value:
-        return ''
-    decoded = ''
-    for email_part, encoding in decode_header(field_value):
-        if isinstance(email_part, bytes):
-            decoded += email_part.decode(encoding or 'utf-8', errors='ignore')
-        else:
-            decoded += str(email_part)
-    return decoded
 
 
 def get_email_list(imap_client: IMAPClient, folder_name: str, last_date: str) -> dict[int, Any]:

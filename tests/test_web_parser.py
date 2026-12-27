@@ -8,7 +8,7 @@ from collections.abc import Callable
 import pytest
 
 from configs.config import VacancyAttrs as Attr
-from parsers import WebVacancyParser
+from web_parser import WebVacancyParser
 
 
 @pytest.fixture(name='page')
@@ -93,3 +93,15 @@ def test_missing_skills_are_reported_only_with_their_block(body: str, reported: 
     """
     data = WebVacancyParser().parse(html=f'<html><body>{body}</body></html>')
     assert ('tech_stack' in str(data['web_parsing_error'])) is reported
+
+
+@pytest.mark.parametrize('language, level, reported', [('Українська', 'Носій мови', False),
+                                                     ('Англійська', 'Немає', True)])
+def test_missing_english_is_reported_only_when_stated(language: str, level: str, reported: bool) -> None:
+    """
+    A page without English has no level to lose; English without a level is reported
+    На странице без английского нет уровня, который можно потерять; английский без уровня отмечается
+    """
+    table = f'<h2>Володіння мовами</h2><table><tr><td>{language}</td><td>{level}</td></tr></table>'
+    data = WebVacancyParser().parse(html=f'<html><body>{table}</body></html>')
+    assert ('lingvo' in str(data['web_parsing_error'])) is reported

@@ -119,4 +119,4 @@ def test_old_schema_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         old.execute('CREATE TABLE vacancies (id INTEGER PRIMARY KEY)')
     monkeypatch.setattr(GlobalConst, 'database_file', path)
     with pytest.raises(SystemExit, match='migrate_database'):
-        DatabaseHandler()
+        DatabaseHandler().open()
