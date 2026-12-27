@@ -33,7 +33,7 @@ def test_raw_email(sample: Callable[[str], str]) -> None:
     letter.set_content('plain text')
     letter.add_alternative(sample('email_vacancy_v1.html'), subtype='html')
     data = EmailRawParser().parse(email_uid=5, email_body={b'RFC822': letter.as_bytes()})
-    assert (data['email_uid'], data['subject']) == (5, 'Нові вакансії')
+    assert data['email_uid'] == 5
     assert data['message_type_id'] == MessageTypes.EMAIL_VACANCY.type_id
     assert data['date'].year == 2026
     assert 'Python Developer' in data['html']

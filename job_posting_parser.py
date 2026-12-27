@@ -229,11 +229,8 @@ def email_messages_processing(  # pylint: disable=too-many-locals
             # Parsing the raw Email message / Парсим исходное Email сообщение
             raw_parsing_data = EmailRawParser().parse(email_uid=email_uid, email_body=message)
             # Saving the raw message to the database / Сохраняем исходное сообщение в базе данных
-            filter_fields = {'email_uid': raw_parsing_data['email_uid']}
-            # Removing unnecessary fields from parsing data / Убираем из данных парсинга ненужные поля
-            keys_to_delete = ['email_uid', 'from', 'subject', 'attachments']
-            for key in keys_to_delete:
-                raw_parsing_data.pop(key, None)
+            # The UID goes to the search condition only / UID идет только в условие поиска
+            filter_fields = {'email_uid': raw_parsing_data.pop('email_uid')}
             db_raw_message, added = db_handler.upsert_record(RawMessage, filter_fields, raw_parsing_data)
             # Обновляем счетчик типов сообщений / Updating the message types counter
             item_counter.update({f'EMAIL_RAW {'added' if added else 'updated'}': 1})

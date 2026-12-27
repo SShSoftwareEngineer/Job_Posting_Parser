@@ -12,12 +12,12 @@ from abc import ABC, abstractmethod
 from collections import ChainMap
 from datetime import datetime
 from email import message_from_bytes, policy
+from email.message import EmailMessage
 from typing import Any
 
 from bs4 import BeautifulSoup, Comment, Tag
 from config_handler import config, Repls, Selector
 from configs.config import MessageSources, MessageTypes, VacancyAttrs
-from email_handler import decode_email_field
 from utils import str_to_numeric, parse_date_string, html_to_text, normalize_vacancy_url
 
 
@@ -269,7 +269,36 @@ class EmailRawParser(MessageParser):
     Парсер письма целиком
     """
 
-    def parse(self, **options: Any) -> dict:  # pylint: disable=too-many-branches
+    @staticmethod
+    def read_body(email_message: EmailMessage) -> dict[str, Any]:
+        """
+        Take the plain text and the HTML of a letter
+        Берет из письма простой текст и HTML
+
+        Returns:
+            'text' and 'html', empty if the letter has no such part
+        """
+
+        body: dict[str, Any] = {'text': '', 'html': ''}
+        if email_message.is_multipart():
+            for part in email_message.walk():
+                content_type = part.get_content_type()
+                if content_type == 'text/plain':
+                    body['text'] = part.get_content()
+                elif content_type == 'text/html':
+                    body['html'] = part.get_content()
+            return body
+        try:
+            content = email_message.get_content()
+            body['html' if email_message.get_content_type() == 'text/html' else 'text'] = content
+        except (KeyError, AttributeError, UnicodeDecodeError, LookupError) as err:
+            # Decoding errors: take the payload as it is / Ошибки декодирования: берем содержимое как есть
+            print(err.__class__.__name__, str(err))
+            payload = email_message.get_payload(decode=True)
+            body['text'] = payload.decode('utf-8', errors='ignore') if isinstance(payload, bytes) else str(payload)
+        return body
+
+    def parse(self, **options: Any) -> dict:
         """
         Decode a letter, take its text and HTML and detect its type
         Декодирует письмо, берет его текст и HTML и определяет тип
@@ -286,43 +315,12 @@ class EmailRawParser(MessageParser):
             return {}
         # Получаем объект сообщения электронной почты (email.message.Message или EmailMessage)
         email_message = message_from_bytes(email_body[b'RFC822'], policy=policy.default)
-        # Extract the text and the attachments / Извлекаем текст и вложения
         date = parse_date_string(email_message['Date'])
         parsed_data: dict[str, Any] = {'email_uid': email_uid,
                                        'message_id': None,
-                                       'from': decode_email_field(email_message['From']),
-                                       'subject': decode_email_field(email_message['Subject']),
                                        'date': date.astimezone() if date else None,
-                                       'text': '',
-                                       'html': '',
-                                       'attachments': [],
+                                       **self.read_body(email_message),
                                        'message_source_id': MessageSources.EMAIL.value}
-        if email_message.is_multipart():
-            for part in email_message.walk():
-                content_type = part.get_content_type()
-                if content_type == 'text/plain':
-                    parsed_data['text'] = part.get_content()
-                elif content_type == 'text/html':
-                    parsed_data['html'] = part.get_content()
-                elif part.get_content_disposition() == 'attachment':
-                    parsed_data['attachments'].append({'filename': part.get_filename(),
-                                                       'content': part.get_content()})
-        else:
-            try:
-                content = email_message.get_content()
-                content_type = email_message.get_content_type()
-                if content_type == 'text/html':
-                    parsed_data['html'] = content
-                else:
-                    parsed_data['text'] = content
-            except (KeyError, AttributeError, UnicodeDecodeError, LookupError) as err:
-                # Decoding errors: take the payload as it is / Ошибки декодирования: берем содержимое как есть
-                print(err.__class__.__name__, str(err))
-                payload = email_message.get_payload(decode=True)
-                if isinstance(payload, bytes):
-                    parsed_data['text'] = payload.decode('utf-8', errors='ignore')
-                else:
-                    parsed_data['text'] = str(payload)
         # Определение типа сообщения / Determining the message type
         message_type = email_detect_message_type(parsed_data['html'])
         parsed_data['message_type_id'] = message_type.get_message_type_id(message_type)
@@ -336,186 +334,248 @@ class EmailRawParser(MessageParser):
         return parsed_data
 
 
-class EmailVacancyParserVer0(MessageParser):
+class EmailVacancyParser(MessageParser):
+    """
+    Base class of the parsers of vacancy letters: a letter is a list of vacancy cards
+    Базовый класс парсеров писем с вакансиями: письмо - это список карточек вакансий
+    """
+
+    # Attribute IDs that every card is expected to give / ID атрибутов, ожидаемых от каждой карточки
+    expected_fields: tuple[int, ...] = ()
+
+    @abstractmethod
+    def find_cards(self, soup: BeautifulSoup) -> list[Tag]:
+        """
+        Find the vacancy cards of a letter
+        Находит карточки вакансий письма
+        """
+
+    @abstractmethod
+    def parse_card(self, card: Tag) -> tuple[dict, str]:
+        """
+        Extract the attributes of one card
+        Извлекает атрибуты одной карточки
+
+        Returns:
+            Attributes by attribute ID and the source text of the salary
+        """
+
+    @staticmethod
+    def add_position(position_url_tag: Tag | None, parsed_data: dict) -> None:
+        """
+        Add the position and the address of a vacancy taken from its link
+        Добавляет позицию и адрес вакансии, взятые из ее ссылки
+        """
+
+        if position_url_tag:
+            parsed_data[VacancyAttrs.POSITION.attr_id] = position_url_tag.get_text(strip=True)
+            # URL находится в атрибуте href
+            parsed_data[VacancyAttrs.URL.attr_id] = get_real_url(str(position_url_tag.get('href') or ''))
+
+    @staticmethod
+    def add_description(description_tag: Tag | None, parsed_data: dict) -> None:
+        """
+        Add the beginning of the job description
+        Добавляет начало описания вакансии
+        """
+
+        if description_tag and (description := description_tag.get_text(strip=True)):
+            parsed_data[VacancyAttrs.JOB_DESC_PREV.attr_id] = remove_repl(description,
+                                                                          config.email_vacancy_repls.job_desc_prev)
+
+    def parse(self, **options: Any) -> list[dict]:
+        """
+        Extract the vacancies from the HTML of a letter
+        Извлекает вакансии из HTML письма
+
+        Args:
+            options: `html` - HTML of the letter
+        Returns:
+            Attributes of each vacancy by attribute ID, and 'message_parsing_error'
+        """
+
+        parsed_vacancies_data: list[dict] = []
+        html = options.get('html', None)
+        if not html:
+            return parsed_vacancies_data
+        for card in self.find_cards(BeautifulSoup(html, 'lxml')):
+            parsed_data, salary_text = self.parse_card(card)
+            # Подсчет успешно распарсенных полей / Counting successfully parsed fields
+            parsed_data['message_parsing_error'] = get_parsing_error(parsed_data, list(self.expected_fields),
+                                                                     salary_text)
+            parsed_vacancies_data.append(parsed_data)
+        return parsed_vacancies_data
+
+
+class EmailVacancyParserVer0(EmailVacancyParser):
     """
     Parser of vacancy letters of the format used up to 24.01.2025
     Парсер писем с вакансиями в формате, действовавшем до 24.01.2025
     """
 
-    def parse(self, **options: Any) -> list[dict]:  # pylint: disable=too-many-locals
+    expected_fields = (VacancyAttrs.POSITION.attr_id, VacancyAttrs.URL.attr_id, VacancyAttrs.COMPANY.attr_id,
+                       VacancyAttrs.SALARY_FROM.attr_id, VacancyAttrs.SALARY_TO.attr_id,
+                       VacancyAttrs.EXPERIENCE.attr_id, VacancyAttrs.JOB_DESC_PREV.attr_id)
+
+    def find_cards(self, soup: BeautifulSoup) -> list[Tag]:
         """
-        Extract the vacancies from the HTML of a letter
-        Извлекает вакансии из HTML письма
+        The cards of the first splitter selector that finds anything
+        Карточки по первому из селекторов-разделителей, который что-то находит
+        """
+
+        for splitter in config.email_vacancy_sel_0.splitter_selectors:
+            if cards := find_all_by(soup, splitter):
+                return cards
+        return []
+
+    @staticmethod
+    def parse_location_experience_salary(card: Tag, parsed_data: dict) -> str:
+        """
+        Take the location, experience and salary that stand in one line of a card
+        Берет локацию, опыт и зарплату, стоящие в одной строке карточки
 
         Args:
-            options: `html` - HTML of the letter
+            card: Vacancy card
+            parsed_data: Parsed attributes by ID, changed by the method
         Returns:
-            Attributes of each vacancy by attribute ID, and 'message_parsing_error'
+            The source text of the salary, may be empty
         """
 
-        parsed_vacancies_data: list[dict] = []
-        html = options.get('html', None)
-        if not html:
-            return parsed_vacancies_data
-        # Create a BeautifulSoup object for parsing the HTML page with the job posting text
-        # Создаем объект BeautifulSoup для парсинга HTML-страницы с текстом вакансии
-        soup = BeautifulSoup(html, 'lxml')
-        # Разделение HTML сообщения с несколькими вакансиями на отдельные части по заданному тегу и стилю
         sels = config.email_vacancy_sel_0
-        message_parts: list = []
-        for splitter in sels.splitter_selectors:
-            if not message_parts:
-                message_parts = find_all_by(soup, splitter)
-        # Обработка каждой части HTML сообщения с вакансией
-        for message_part in message_parts:
-            parsed_data: dict[int | str, str | int | float | None] = {}
-            # Извлечение позиции и URL
-            position_url_tag = find_by(message_part, sels.position_url_selector)
-            if position_url_tag:
-                parsed_data[VacancyAttrs.POSITION.attr_id] = position_url_tag.get_text(strip=True)
-                # URL находится в атрибуте href
-                parsed_data[VacancyAttrs.URL.attr_id] = get_real_url(str(position_url_tag.get('href') or ''))
-            # Company name / Извлечение названия компании
-            company_tag = find_by(message_part, sels.company_selector)
-            company_text = company_tag.get_text(strip=True) if company_tag else ''
-            if company_text:
-                parsed_data[VacancyAttrs.COMPANY.attr_id] = remove_repl(company_text,
-                                                                        config.email_vacancy_repls.pos_comp)
-            # Location, experience and salary / Извлечение локации компании, опыта работы, зарплаты
-            location_experience_salary_tag = find_by(message_part, sels.location_experience_salary_selector)
-            tag_text = location_experience_salary_tag.get_text(strip=True) if location_experience_salary_tag else ''
-            salary_text = ''
-            if tag_text and location_experience_salary_tag:
-                # Salary / Извлечение информации о зарплате
-                salary_tag = find_by(location_experience_salary_tag, sels.salary_selector)
-                if salary_tag:
-                    salary_text = salary_tag.get_text(strip=True)
-                set_salary(parsed_data, salary_text)
-                # Remove the salary to leave the location and experience / Убираем зарплату, остаются локация и опыт
-                tag_text = tag_text.replace(salary_text, '').strip()
-                # Extracting a company location and experience requirements / Извлечение локации компании, опыта работы
-                parts = [part.strip() for part in tag_text.split('·')]
-                # The mark of a product company is neither a location nor experience
-                # Отметка о продуктовой компании - не локация и не опыт
-                parts = [part for part in parts if part and 'Український продукт' not in part]
-                experience_text = parts[0] if parts else None
-                if len(parts) >= 2:
-                    experience_text = parts[1]
-                    parsed_data[VacancyAttrs.LOCATION.attr_id] = parts[0]
-                if experience := str_to_numeric(remove_repl(experience_text, config.web_vacancy_repls.experience)):
-                    parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = experience
-            # Description: the first <p> after the main table / Описание: первый <p> после таблицы с основными данными
-            job_desc_prev_tag = find_by(message_part, sels.job_desc_prev_selector)
-            if job_desc_prev_tag:
-                job_desc_prev_text = job_desc_prev_tag.get_text(strip=True) if job_desc_prev_tag else ''
-                parsed_data[VacancyAttrs.JOB_DESC_PREV.attr_id] = remove_repl(job_desc_prev_text,
-                                                                              config.email_vacancy_repls.job_desc_prev)
-            # Подсчет успешно распарсенных полей / Counting successfully parsed fields
-            parsed_field_ids = [VacancyAttrs.POSITION.attr_id, VacancyAttrs.URL.attr_id,
-                                VacancyAttrs.COMPANY.attr_id, VacancyAttrs.SALARY_FROM.attr_id,
-                                VacancyAttrs.SALARY_TO.attr_id,
-                                VacancyAttrs.EXPERIENCE.attr_id, VacancyAttrs.JOB_DESC_PREV.attr_id]
-            parsed_data['message_parsing_error'] = get_parsing_error(parsed_data, parsed_field_ids, salary_text)
-            parsed_vacancies_data.append(parsed_data)
-        return parsed_vacancies_data
+        line_tag = find_by(card, sels.location_experience_salary_selector)
+        if not line_tag or not (line := line_tag.get_text(strip=True)):
+            return ''
+        # Salary / Извлечение информации о зарплате
+        salary_tag = find_by(line_tag, sels.salary_selector)
+        salary_text = salary_tag.get_text(strip=True) if salary_tag else ''
+        set_salary(parsed_data, salary_text)
+        # Remove the salary to leave the location and experience / Убираем зарплату, остаются локация и опыт
+        parts = [part.strip() for part in line.replace(salary_text, '').strip().split('·')]
+        # The mark of a product company is neither a location nor experience
+        # Отметка о продуктовой компании - не локация и не опыт
+        parts = [part for part in parts if part and 'Український продукт' not in part]
+        experience_text = parts[0] if parts else None
+        if len(parts) >= 2:
+            experience_text = parts[1]
+            parsed_data[VacancyAttrs.LOCATION.attr_id] = parts[0]
+        if experience := str_to_numeric(remove_repl(experience_text, config.web_vacancy_repls.experience)):
+            parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = experience
+        return salary_text
+
+    def parse_card(self, card: Tag) -> tuple[dict, str]:
+        """
+        Extract the attributes of one card
+        Извлекает атрибуты одной карточки
+
+        Returns:
+            Attributes by attribute ID and the source text of the salary
+        """
+
+        sels = config.email_vacancy_sel_0
+        parsed_data: dict[int | str, str | int | float | None] = {}
+        self.add_position(find_by(card, sels.position_url_selector), parsed_data)
+        # Company name / Извлечение названия компании
+        company_tag = find_by(card, sels.company_selector)
+        if company_tag and (company := company_tag.get_text(strip=True)):
+            parsed_data[VacancyAttrs.COMPANY.attr_id] = remove_repl(company, config.email_vacancy_repls.pos_comp)
+        salary_text = self.parse_location_experience_salary(card, parsed_data)
+        # Description: the first <p> after the main table / Описание: первый <p> после таблицы с основными данными
+        self.add_description(find_by(card, sels.job_desc_prev_selector), parsed_data)
+        return parsed_data, salary_text
 
 
-class EmailVacancyParserVer1(MessageParser):
+class EmailVacancyParserVer1(EmailVacancyParser):
     """
     Parser of vacancy letters of the format used after 24.01.2025
     Парсер писем с вакансиями в формате, действующем после 24.01.2025
     """
 
-    def parse(self, **options: Any) -> list[dict]:  # pylint: disable=too-many-locals, too-many-branches, too-many-statements
+    expected_fields = (VacancyAttrs.POSITION.attr_id, VacancyAttrs.URL.attr_id,
+                       VacancyAttrs.SALARY_FROM.attr_id, VacancyAttrs.SALARY_TO.attr_id,
+                       VacancyAttrs.EXPERIENCE.attr_id, VacancyAttrs.EMPLOYMENT.attr_id,
+                       VacancyAttrs.CANDIDATE_LOCATIONS.attr_id, VacancyAttrs.JOB_DESC_PREV.attr_id,
+                       VacancyAttrs.SUBSCRIPTION.attr_id)
+
+    def find_cards(self, soup: BeautifulSoup) -> list[Tag]:
         """
-        Extract the vacancies from the HTML of a letter
-        Извлекает вакансии из HTML письма
+        Find the vacancy cards of a letter
+        Находит карточки вакансий письма
+        """
+
+        return find_all_by(soup, config.email_vacancy_sel_1.splitter_selector)
+
+    @staticmethod
+    def parse_company(card: Tag, parsed_data: dict) -> None:
+        """
+        Take the company name of a card
+        Берет название компании из карточки
+        """
+
+        sels = config.email_vacancy_sel_1
+        company_div_tag = find_by(card, sels.company_div_selector)
+        if company_div_tag:
+            company_span_tag = find_by(company_div_tag, sels.company_span_selector)
+            if company_span_tag:
+                parsed_data[VacancyAttrs.COMPANY.attr_id] = company_span_tag.get_text(strip=True)
+
+    @staticmethod
+    def parse_details(card: Tag, parsed_data: dict) -> None:
+        """
+        Take the experience, English level, work format and location that stand in one line of a card
+        Берет опыт, уровень английского, формат работы и локацию, стоящие в одной строке карточки
 
         Args:
-            options: `html` - HTML of the letter
-        Returns:
-            Attributes of each vacancy by attribute ID, and 'message_parsing_error'
+            card: Vacancy card
+            parsed_data: Parsed attributes by ID, changed by the method
         """
 
-        parsed_vacancies_data: list[dict] = []
-        html = options.get('html', None)
-        if not html:
-            return parsed_vacancies_data
-        # Create a BeautifulSoup object for parsing the HTML page with the job posting text
-        # Создаем объект BeautifulSoup для парсинга HTML-страницы с текстом вакансии
-        soup = BeautifulSoup(html, 'lxml')
-        sels = config.email_vacancy_sel_1
+        details_tag = find_by(card, config.email_vacancy_sel_1.experience_lingvo_worktype_location_selector)
+        if not details_tag:
+            return
         repls = config.web_vacancy_repls
-        # Разделение HTML сообщения с несколькими вакансиями на отдельные части по заданному тегу и стилю
-        splitter = sels.splitter_selector
-        message_parts = find_all_by(soup, splitter)
-        # Обработка каждой части HTML сообщения с вакансией
-        for message_part in message_parts:
-            parsed_data: dict[int | str, str | int | float | None] = {}
-            # Извлечение позиции и URL
-            position_url_tag = message_part.select_one(sels.position_url_selector)
-            if position_url_tag:
-                parsed_data[VacancyAttrs.POSITION.attr_id] = position_url_tag.get_text(strip=True)
-                # URL находится в атрибуте href
-                parsed_data[VacancyAttrs.URL.attr_id] = get_real_url(str(position_url_tag.get('href') or ''))
-            # Salary / Извлечение информации о зарплате
-            salary_tag = message_part.select_one(sels.salary_selector)
-            salary_text = ''
-            if salary_tag:
-                salary_text = salary_tag.get_text(strip=True)
-                set_salary(parsed_data, salary_text)
-            # Company name by the selector / Извлечение названия компании по селектору
-            company_div_tag = find_by(message_part, sels.company_div_selector)
-            if company_div_tag:
-                company_span_tag = find_by(company_div_tag, sels.company_span_selector)
-                if company_span_tag:
-                    parsed_data[VacancyAttrs.COMPANY.attr_id] = company_span_tag.get_text(strip=True)
-            # Details: experience, English, work format, location / Детали: опыт, английский, формат работы, локация
-            details_tag = find_by(message_part, sels.experience_lingvo_worktype_location_selector)
-            if details_tag:
-                parts = [part.strip() for part in details_tag.get_text().split('·')]
-                parts += [''] * (4 - len(parts))  # Missing details are empty / Отсутствующие детали - пустые
-                if parts[0]:
-                    # Extracting the experience requirements / Извлечение опыта работы
-                    matching = re.search(
-                        f'{config.regex_patterns.numeric}? ?({"|".join(repls.experience.remove)})', parts[0])
-                    if matching:
-                        parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = (
-                            str_to_numeric(remove_repl(matching.group(1), repls.experience)))
-                        if matching.group(1) is None and matching.group(2) is not None:
-                            parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = 0
-                if parts[1]:
-                    # Extracting the lingvo level / Извлечение уровня знания языка
-                    parsed_data[VacancyAttrs.LINGVO.attr_id] = remove_repl(parts[1], repls.lingvo)
-                if parts[2]:
-                    # Extracting work format / Извлечение формата работы
-                    parsed_data[VacancyAttrs.EMPLOYMENT.attr_id] = remove_repl(parts[2], repls.employment)
-                if parts[3]:
-                    # Extracting candidate locations / Извлечение локации соискателей
-                    parsed_data[VacancyAttrs.CANDIDATE_LOCATIONS.attr_id] = remove_repl(parts[3],
-                                                                                        repls.candidate_locations)
-            # Description / Извлекаем описание вакансии
-            job_desc_prev_tag = find_by(message_part, sels.job_desc_prev_selector)
-            if job_desc_prev_tag:
-                job_desc_prev_text = job_desc_prev_tag.get_text(strip=True) if job_desc_prev_tag else ''
-                if job_desc_prev_text:
-                    parsed_data[VacancyAttrs.JOB_DESC_PREV.attr_id] = (
-                        remove_repl(job_desc_prev_text, config.email_vacancy_repls.job_desc_prev))
-            # Subscription / Извлекаем параметры подписки
-            subscription_tag = find_by(message_part, sels.subscription_selector)
-            if subscription_tag:
-                subscription_text = subscription_tag.get_text(strip=True)
-                parsed_data[VacancyAttrs.SUBSCRIPTION.attr_id] = remove_repl(subscription_text,
-                                                                             config.email_vacancy_repls.subscription)
-            # Подсчет успешно распарсенных полей / Counting successfully parsed fields
-            parsed_field_ids = [VacancyAttrs.POSITION.attr_id, VacancyAttrs.URL.attr_id,
-                                VacancyAttrs.SALARY_FROM.attr_id, VacancyAttrs.SALARY_TO.attr_id,
-                                VacancyAttrs.EXPERIENCE.attr_id, VacancyAttrs.EMPLOYMENT.attr_id,
-                                VacancyAttrs.CANDIDATE_LOCATIONS.attr_id, VacancyAttrs.JOB_DESC_PREV.attr_id,
-                                VacancyAttrs.SUBSCRIPTION.attr_id]
-            parsed_data['message_parsing_error'] = get_parsing_error(parsed_data, parsed_field_ids, salary_text)
-            parsed_vacancies_data.append(parsed_data)
-        return parsed_vacancies_data
+        parts = [part.strip() for part in details_tag.get_text().split('·')]
+        parts += [''] * (4 - len(parts))  # Missing details are empty / Отсутствующие детали - пустые
+        if parts[0]:
+            # Extracting the experience requirements / Извлечение опыта работы
+            matching = re.search(
+                f'{config.regex_patterns.numeric}? ?({"|".join(repls.experience.remove)})', parts[0])
+            if matching:
+                parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = (
+                    str_to_numeric(remove_repl(matching.group(1), repls.experience)))
+                if matching.group(1) is None and matching.group(2) is not None:
+                    parsed_data[VacancyAttrs.EXPERIENCE.attr_id] = 0
+        # English level, work format, candidate locations / Уровень языка, формат работы, локация соискателей
+        for part, attr, part_repls in ((parts[1], VacancyAttrs.LINGVO, repls.lingvo),
+                                       (parts[2], VacancyAttrs.EMPLOYMENT, repls.employment),
+                                       (parts[3], VacancyAttrs.CANDIDATE_LOCATIONS, repls.candidate_locations)):
+            if part:
+                parsed_data[attr.attr_id] = remove_repl(part, part_repls)
+
+    def parse_card(self, card: Tag) -> tuple[dict, str]:
+        """
+        Extract the attributes of one card
+        Извлекает атрибуты одной карточки
+
+        Returns:
+            Attributes by attribute ID and the source text of the salary
+        """
+
+        sels = config.email_vacancy_sel_1
+        parsed_data: dict[int | str, str | int | float | None] = {}
+        self.add_position(card.select_one(sels.position_url_selector), parsed_data)
+        # Salary / Извлечение информации о зарплате
+        salary_tag = card.select_one(sels.salary_selector)
+        salary_text = salary_tag.get_text(strip=True) if salary_tag else ''
+        set_salary(parsed_data, salary_text)
+        self.parse_company(card, parsed_data)
+        self.parse_details(card, parsed_data)
+        self.add_description(find_by(card, sels.job_desc_prev_selector), parsed_data)
+        # Subscription / Извлекаем параметры подписки
+        subscription_tag = find_by(card, sels.subscription_selector)
+        if subscription_tag:
+            parsed_data[VacancyAttrs.SUBSCRIPTION.attr_id] = remove_repl(subscription_tag.get_text(strip=True),
+                                                                         config.email_vacancy_repls.subscription)
+        return parsed_data, salary_text
 
 
 class WebVacancyParser(MessageParser):
